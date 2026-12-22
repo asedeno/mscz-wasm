@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/musescore.cpp b/mscore/musescore.cpp
+index 0f3e5a9609..f370f48ce8 100644
+--- a/mscore/musescore.cpp
++++ b/mscore/musescore.cpp
+@@ -7648,7 +7648,15 @@ void tryToRequestTelemetryPermission()
+ void MuseScore::updateUiStyleAndTheme()
+       {
+       // set UI Theme
++#ifdef Q_OS_WASM
++      static bool fusionStyleSet = false;
++      if (!fusionStyleSet) {
++            QApplication::setStyle(QStyleFactory::create("Fusion"));
++            fusionStyleSet = true;
++            }
++#else
+       QApplication::setStyle(QStyleFactory::create("Fusion"));
++#endif
+ 
+ #ifdef Q_OS_MAC
+       // On Mac, update the color of the window title bars
+@@ -7710,11 +7718,9 @@ void MuseScore::updateUiStyleAndTheme()
+             css.replace("$buttonHighlightEnabledOn", Ms::preferences.getColor(PREF_UI_BUTTON_HIGHLIGHT_COLOR_ENABLED_LIGHT_ON).name().toLatin1());
+             }
+ 
+-      qApp->setStyleSheet(css);
+-
+       QString style = QString("*, QSpinBox { font: %1pt \"%2\" } ")
+                   .arg(QString::number(preferences.getDouble(PREF_UI_THEME_FONTSIZE)), preferences.getString(PREF_UI_THEME_FONTFAMILY))
+-                  + qApp->styleSheet();
++                  + css;
+       qApp->setStyleSheet(style);
+ 
+       genIcons();
+diff --git a/mscore/wasm_bridge.cpp b/mscore/wasm_bridge.cpp
+index 240f4d1cc3..ef665c9236 100644
+--- a/mscore/wasm_bridge.cpp
++++ b/mscore/wasm_bridge.cpp
+@@ -7,10 +7,13 @@
+ 
+ #include "musescore.h"
+ #include "palette/palettewidget.h"
++#include "preferences.h"
+ #include "scoretab.h"
+ #include "scoreview.h"
+ #include "seq.h"
+ #include "shortcut.h"
++#include "inspector/inspector.h"
++#include "timeline.h"
+ #include "workspace.h"
+ #include "audio/midi/msynthesizer.h"
+ #include "audio/midi/synthesizer.h"
+@@ -55,7 +58,8 @@ enum HostOp {
+       OpLoadPalette = 12,
+       OpGetPalettes = 13,
+       OpLoadWorkspace = 14,
+-      OpSwitchWorkspace = 15
++      OpSwitchWorkspace = 15,
++      OpSetTheme = 16
+       };
+ 
+ EM_JS(void, ms3_js_init_api, (), {
+@@ -158,6 +162,10 @@ EM_JS(void, ms3_js_init_api, (), {
+             },
+             switchWorkspace(workspaceName) {
+                   return enqueueOp(15, String(workspaceName || ""), 0, null);
++            },
++            setTheme(theme) {
++                  const t = String(theme || "").toLowerCase() === "dark" ? "dark" : "light";
++                  return enqueueOp(16, t, t === "dark" ? 1 : 0, null);
+             }
+       };
+ });
+@@ -837,6 +845,28 @@ static void drainWasmHostCommands()
+                   const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
+                   ms3_js_resolve_json(id, json.constData());
+                   }
++            else if (op == OpSetTheme) {
++                  const bool isDark = (intArg != 0) || (strArg.compare(QStringLiteral("dark"), Qt::CaseInsensitive) == 0);
++                  if (preferences.isThemeDark() != isDark) {
++                        preferences.setCustomPreference<MuseScorePreferredStyleType>(
++                              PREF_UI_APP_GLOBALSTYLE,
++                              isDark ? MuseScorePreferredStyleType::DARK_FUSION : MuseScorePreferredStyleType::LIGHT_FUSION
++                              );
++                        MuseScore::updateUiStyleAndTheme();
++                        mscore->updateIcons();
++                        if (mscore->inspector())
++                              mscore->inspector()->update();
++                        if (mscore->timeline())
++                              mscore->timeline()->updateTimelineTheme();
++                        QCoreApplication::sendPostedEvents();
++                        flushGuiFrame();
++                        }
++                  QJsonObject res;
++                  res["ok"] = true;
++                  res["theme"] = isDark ? QStringLiteral("dark") : QStringLiteral("light");
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
+             }
+ 
+       s_inDrain = false;

@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+index d87f557ec3..e10486be37 100644
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -20,6 +20,9 @@
+  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "projectactionscontroller.h"
++#ifdef Q_OS_WASM
++#include <emscripten.h>
++#endif
+ 
+ #include <QBuffer>
+ #include <QEventLoop>
+@@ -693,6 +696,17 @@ void ProjectActionsController::newProject()
+     };
+ 
+     if (globalContext()->currentProject()) {
++#ifdef Q_OS_WASM
++        const int confirmed = EM_ASM_INT({
++            return (typeof window !== 'undefined' && typeof window.confirm === 'function')
++                ? (window.confirm("Close the current score and create a new one? Unsaved changes will be lost.") ? 1 : 0)
++                : 1;
++        });
++        if (!confirmed) {
++            return;
++        }
++        globalContext()->setCurrentProject(nullptr);
++#else
+         if (multiwindowsProvider()->isHasWindowWithoutProject()) {
+             multiwindowsProvider()->activateWindowWithoutProject({ "file-new" });
+             return;
+@@ -701,6 +715,7 @@ void ProjectActionsController::newProject()
+         args << "--session-type" << "start-with-new";
+         multiwindowsProvider()->openNewWindow(args);
+         return;
++#endif
+     }
+ 
+     auto promise = interactive()->open(NEW_SCORE_URI);
+diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
+index be12262940..ebb7d2f44d 100644
+--- a/src/web/appjs/viewer/viewer.html
++++ b/src/web/appjs/viewer/viewer.html
+@@ -97,7 +97,14 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+ 
+           // api callbacks
+           onProjectSaved: function(data) {
+-            console.log("[html] onProjectSaved len: ", data.length)
++            if (window.parent === window) {
++              const blob = new Blob([data], { type: 'application/x-musescore' });
++              const a = document.createElement('a');
++              a.href = URL.createObjectURL(blob);
++              a.download = 'score.mscz';
++              a.click();
++              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
++            }
+           }   
+         })
+ 
+diff --git a/src/web/appshell/view/appmenumodel.cpp b/src/web/appshell/view/appmenumodel.cpp
+index d061a423ab..267467538f 100644
+--- a/src/web/appshell/view/appmenumodel.cpp
++++ b/src/web/appshell/view/appmenumodel.cpp
+@@ -62,10 +62,6 @@ void AppMenuModel::load()
+         makeToolsMenu()
+     };
+ 
+-    if (globalConfiguration()->devModeEnabled()) {
+-        items << makeDiagnosticsMenu();
+-    }
+-
+     setItems(items);
+ 
+     setupConnections();
+@@ -117,7 +113,9 @@ muse::uicomponents::MenuItem* AppMenuModel::makeFileMenu()
+         makeMenuItem("file-new"),
+         makeMenuItem("file-open"),
+         makeSeparator(),
+-        makeMenuItem("file-save")
++        makeMenuItem("file-save"),
++        makeSeparator(),
++        makeMenuItem("parts")
+     };
+ 
+     return makeMenu(TranslatableString("appshell/menu/file", "&File"), fileItems, "menu-file");
+@@ -128,7 +126,6 @@ MenuItem* AppMenuModel::makeEditMenu()
+     MenuItemList editItems {
+         makeMenuItem("action://notation/undo"),
+         makeMenuItem("action://notation/redo"),
+-        makeMenuItem(TOGGLE_UNDO_HISTORY_PANEL_CODE),
+         makeSeparator(),
+         makeMenuItem("action://notation/cut"),
+         makeMenuItem("action://notation/copy"),

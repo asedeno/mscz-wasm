@@ -1,0 +1,275 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/importexport/imagesexport/internal/pngwriter.cpp b/src/importexport/imagesexport/internal/pngwriter.cpp
+index c9e30e9247..aa103090ea 100644
+--- a/src/importexport/imagesexport/internal/pngwriter.cpp
++++ b/src/importexport/imagesexport/internal/pngwriter.cpp
+@@ -23,8 +23,12 @@
+ #include "pngwriter.h"
+ 
+ #include <cmath>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
+ #include <QImage>
+ #include <QBuffer>
++#include <zlib.h>
+ 
+ #include "log.h"
+ 
+@@ -34,6 +38,226 @@ using namespace mu::notation;
+ using namespace muse;
+ using namespace muse::io;
+ 
++namespace {
++
++static void appendBE32(std::vector<uint8_t>& out, uint32_t v)
++{
++    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
++    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
++    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
++    out.push_back(static_cast<uint8_t>(v & 0xFF));
++}
++
++static void appendChunk(std::vector<uint8_t>& out, const char type[4], const uint8_t* data, size_t len)
++{
++    appendBE32(out, static_cast<uint32_t>(len));
++    size_t typePos = out.size();
++    out.insert(out.end(), type, type + 4);
++    if (len > 0 && data) {
++        out.insert(out.end(), data, data + len);
++    }
++    uLong crc = crc32(0L, Z_NULL, 0);
++    crc = crc32(crc, out.data() + typePos, static_cast<uInt>(4 + len));
++    appendBE32(out, static_cast<uint32_t>(crc));
++}
++
++static bool encodeZlibFiltered(const uint8_t* raw, size_t rawLen, std::vector<uint8_t>& outZlib)
++{
++    z_stream strm{};
++    if (deflateInit2(&strm, Z_BEST_COMPRESSION, Z_DEFLATED, 15, 8, Z_FILTERED) != Z_OK) {
++        return false;
++    }
++    outZlib.resize(deflateBound(&strm, static_cast<uLong>(rawLen)));
++    strm.next_in = const_cast<Bytef*>(raw);
++    strm.avail_in = static_cast<uInt>(rawLen);
++    strm.next_out = outZlib.data();
++    strm.avail_out = static_cast<uInt>(outZlib.size());
++    int rc = deflate(&strm, Z_FINISH);
++    size_t totalOut = strm.total_out;
++    deflateEnd(&strm);
++    if (rc != Z_STREAM_END) {
++        return false;
++    }
++    outZlib.resize(totalOut);
++    return true;
++}
++
++static inline uint8_t paethPredictor(int a, int b, int c)
++{
++    int p = a + b - c;
++    int pa = std::abs(p - a);
++    int pb = std::abs(p - b);
++    int pc = std::abs(p - c);
++    if (pa <= pb && pa <= pc) return static_cast<uint8_t>(a);
++    if (pb <= pc) return static_cast<uint8_t>(b);
++    return static_cast<uint8_t>(c);
++}
++
++static bool encodeGrayscalePng(const QImage& img, bool transparent, std::vector<uint8_t>& outPng)
++{
++    const int w = img.width();
++    const int h = img.height();
++    if (w <= 0 || h <= 0) {
++        return false;
++    }
++
++    // Decide color_type:
++    //   - opaque: color_type = 0 (8-bit Grayscale, 1 bpp)
++    //   - transparent & pure black ink: color_type = 3 (8-bit Palette with 256-entry black alpha ramp, 1 bpp)
++    //   - transparent & colored/gray ink: color_type = 4 (8-bit Grayscale+Alpha, 2 bpp)
++    uint8_t colorType = 0;
++    int bpp = 1;
++    if (transparent) {
++        bool pureBlackInk = true;
++        for (int y = 0; y < h && pureBlackInk; ++y) {
++            const uint32_t* row = reinterpret_cast<const uint32_t*>(img.constScanLine(y));
++            for (int x = 0; x < w; ++x) {
++                uint32_t px = row[x];
++                uint8_t a = static_cast<uint8_t>(px >> 24);
++                if (a > 0) {
++                    if ((px & 0x00FFFFFFu) != 0) {
++                        pureBlackInk = false;
++                        break;
++                    }
++                }
++            }
++        }
++        if (pureBlackInk) {
++            colorType = 3;
++            bpp = 1;
++        } else {
++            colorType = 4;
++            bpp = 2;
++        }
++    }
++
++    const size_t stride = static_cast<size_t>(w) * static_cast<size_t>(bpp);
++    std::vector<uint8_t> prevRow(stride, 0);
++    std::vector<uint8_t> curRow(stride, 0);
++    std::vector<uint8_t> cand[5];
++    for (int f = 0; f < 5; ++f) {
++        cand[f].resize(stride);
++    }
++
++    std::vector<uint8_t> filtered;
++    filtered.reserve(static_cast<size_t>(h) * (stride + 1));
++
++    for (int y = 0; y < h; ++y) {
++        const uint32_t* src = reinterpret_cast<const uint32_t*>(img.constScanLine(y));
++        if (colorType == 0) {
++            for (int x = 0; x < w; ++x) {
++                uint32_t px = src[x];
++                uint32_t r = (px >> 16) & 0xFF;
++                uint32_t g = (px >> 8) & 0xFF;
++                uint32_t b = px & 0xFF;
++                curRow[x] = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
++            }
++        } else if (colorType == 3) {
++            for (int x = 0; x < w; ++x) {
++                curRow[x] = static_cast<uint8_t>(src[x] >> 24);
++            }
++        } else {
++            for (int x = 0; x < w; ++x) {
++                uint32_t px = src[x];
++                uint8_t a = static_cast<uint8_t>(px >> 24);
++                uint8_t gray = 0;
++                if (a > 0) {
++                    uint32_t pr = (px >> 16) & 0xFF;
++                    uint32_t pg = (px >> 8) & 0xFF;
++                    uint32_t pb = px & 0xFF;
++                    uint32_t r = (a == 255) ? pr : std::min<uint32_t>(255, (pr * 255u + a / 2u) / a);
++                    uint32_t g = (a == 255) ? pg : std::min<uint32_t>(255, (pg * 255u + a / 2u) / a);
++                    uint32_t b = (a == 255) ? pb : std::min<uint32_t>(255, (pb * 255u + a / 2u) / a);
++                    gray = static_cast<uint8_t>((77u * r + 150u * g + 29u * b + 128u) >> 8);
++                }
++                curRow[2 * x] = gray;
++                curRow[2 * x + 1] = a;
++            }
++        }
++
++        // Choose minimal-sum PNG filter per scanline (matches libpng adaptive filtering)
++        int bestFilter = 0;
++        uint64_t bestScore = UINT64_MAX;
++        for (int f = 0; f < 5; ++f) {
++            uint64_t score = 0;
++            uint8_t* dst = cand[f].data();
++            for (size_t i = 0; i < stride; ++i) {
++                int x = curRow[i];
++                int a = (i >= static_cast<size_t>(bpp)) ? curRow[i - bpp] : 0;
++                int b = prevRow[i];
++                int c = (i >= static_cast<size_t>(bpp)) ? prevRow[i - bpp] : 0;
++                uint8_t v = 0;
++                switch (f) {
++                case 0: v = static_cast<uint8_t>(x); break;
++                case 1: v = static_cast<uint8_t>(x - a); break;
++                case 2: v = static_cast<uint8_t>(x - b); break;
++                case 3: v = static_cast<uint8_t>(x - ((a + b) >> 1)); break;
++                case 4: v = static_cast<uint8_t>(x - paethPredictor(a, b, c)); break;
++                }
++                dst[i] = v;
++                int sv = static_cast<int8_t>(v);
++                score += static_cast<uint64_t>(sv < 0 ? -sv : sv);
++            }
++            if (score < bestScore) {
++                bestScore = score;
++                bestFilter = f;
++            }
++        }
++
++        filtered.push_back(static_cast<uint8_t>(bestFilter));
++        filtered.insert(filtered.end(), cand[bestFilter].begin(), cand[bestFilter].end());
++        prevRow.swap(curRow);
++    }
++
++    std::vector<uint8_t> idat;
++    if (!encodeZlibFiltered(filtered.data(), filtered.size(), idat)) {
++        return false;
++    }
++
++    static const uint8_t PNG_SIG[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
++    outPng.clear();
++    outPng.reserve(idat.size() + 1024);
++    outPng.insert(outPng.end(), PNG_SIG, PNG_SIG + 8);
++
++    std::vector<uint8_t> ihdr;
++    appendBE32(ihdr, static_cast<uint32_t>(w));
++    appendBE32(ihdr, static_cast<uint32_t>(h));
++    ihdr.push_back(8);         // bit depth
++    ihdr.push_back(colorType); // color type
++    ihdr.push_back(0);         // compression
++    ihdr.push_back(0);         // filter
++    ihdr.push_back(0);         // interlace
++    appendChunk(outPng, "IHDR", ihdr.data(), ihdr.size());
++
++    std::vector<uint8_t> phys;
++    appendBE32(phys, static_cast<uint32_t>(img.dotsPerMeterX()));
++    appendBE32(phys, static_cast<uint32_t>(img.dotsPerMeterY()));
++    phys.push_back(1); // meters
++    appendChunk(outPng, "pHYs", phys.data(), phys.size());
++
++    if (colorType == 3) {
++        std::vector<uint8_t> plte(256 * 3, 0);
++        std::vector<uint8_t> trns(256);
++        for (int i = 0; i < 256; ++i) {
++            trns[i] = static_cast<uint8_t>(i);
++        }
++        appendChunk(outPng, "PLTE", plte.data(), plte.size());
++        appendChunk(outPng, "tRNS", trns.data(), trns.size());
++    }
++
++    appendChunk(outPng, "IDAT", idat.data(), idat.size());
++    appendChunk(outPng, "IEND", nullptr, 0);
++    return true;
++}
++
++static bool pngGrayscaleEnabled()
++{
++    const char* env = std::getenv("MS45_PNG_GRAYSCALE");
++    return env && env[0] == '1';
++}
++
++} // namespace
++
+ std::vector<INotationWriter::UnitType> PngWriter::supportedUnitTypes() const
+ {
+     return { UnitType::PER_PAGE };
+@@ -59,6 +283,12 @@ Ret PngWriter::write(INotationPtr notation, io::IODevice& destinationDevice, con
+     int width = std::lrint(pageSizeInch.width() * CANVAS_DPI);
+     int height = std::lrint(pageSizeInch.height() * CANVAS_DPI);
+ 
++    // Cap raster allocation at 64 megapixels to match 3.6.2 daemon hardening
++    if (width <= 0 || height <= 0 || static_cast<int64_t>(width) * static_cast<int64_t>(height) > 64LL * 1024 * 1024) {
++        LOGE() << "PNG raster dimensions out of bounds: " << width << "x" << height;
++        return make_ret(Ret::Code::UnknownError);
++    }
++
+     QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+     image.setDotsPerMeterX(std::lrint((CANVAS_DPI * 1000) / mu::engraving::INCH));
+     image.setDotsPerMeterY(std::lrint((CANVAS_DPI * 1000) / mu::engraving::INCH));
+@@ -70,6 +300,16 @@ Ret PngWriter::write(INotationPtr notation, io::IODevice& destinationDevice, con
+     muse::draw::Painter painter(&image, "pngwriter");
+ 
+     notation->painting()->paintPng(&painter, opt);
++    painter.endDraw();
++
++    if (pngGrayscaleEnabled()) {
++        std::vector<uint8_t> pngBytes;
++        if (encodeGrayscalePng(image, TRANSPARENT_BACKGROUND, pngBytes)) {
++            ByteArray data = ByteArray::fromRawData(reinterpret_cast<const char*>(pngBytes.data()), pngBytes.size());
++            destinationDevice.write(data);
++            return true;
++        }
++    }
+ 
+     QByteArray qdata;
+     QBuffer buf(&qdata);

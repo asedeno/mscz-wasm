@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build MuseScore Studio 4.7.8 (origin/4.7) native single-threaded WebAssembly:
+#   1. Headless Node.js CLI & pure-MEMFS render daemon (out-cli/)
+#   2. Interactive browser GUI + MuseAudio WebAudio playback (out-web/)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DIR="${BUILD_DIR:-/build}"
+SRC_DIR="${SRC_DIR:-${BUILD_DIR}/src}"
+WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}}"
+PATCH_DIR="${PATCH_DIR:-${WORK_DIR}/patches}"
+QHEADLESS_DIR="${QHEADLESS_DIR:-${WORK_DIR}/../../shared/qheadless}"
+OUT_CLI_DIR="${OUT_CLI_DIR:-${BUILD_DIR}/out-cli}"
+OUT_WEB_DIR="${OUT_WEB_DIR:-${BUILD_DIR}/out-web}"
+BUILD_CLI="${BUILD_CLI:-1}"
+BUILD_WEB="${BUILD_WEB:-1}"
+JOBS="${JOBS:-$(nproc --all)}"
+
+EMSDK_ENV="${EMSDK_ENV:-${EMSDK:-/opt/emsdk}/emsdk_env.sh}"
+if ! command -v emcc >/dev/null 2>&1 && [ -f "${EMSDK_ENV}" ]; then
+    # shellcheck source=/dev/null
+    source "${EMSDK_ENV}"
+fi
+
+export QT_HOST_PATH="${QT_HOST_PATH:-/opt/qt/6.10.2/gcc_64}"
+export QT_ROOT_DIR="${QT_ROOT_DIR:-/opt/qt/6.10.2/wasm_singlethread}"
+export CMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
+export CMAKE_TOOLCHAIN_FILE="${QT_ROOT_DIR}/lib/cmake/Qt6/qt.toolchain.cmake"
+export CCACHE_DIR="${CCACHE_DIR:-${BUILD_DIR}/ccache}"
+mkdir -p "${CCACHE_DIR}"
+
+echo "=== Toolchain versions ==="
+emcc --version
+cmake --version
+ninja --version
+echo "QT_ROOT_DIR=${QT_ROOT_DIR}"
+echo "QT_HOST_PATH=${QT_HOST_PATH}"
+echo "JOBS=${JOBS}"
+
+cd "${SRC_DIR}"
+
+# Apply local patches idempotently (skip if already applied)
+if [ -d "${PATCH_DIR}" ]; then
+    for p in "${PATCH_DIR}"/*.patch; do
+        [ -f "$p" ] || continue
+        if patch -p1 --dry-run --reverse --silent < "$p" >/dev/null 2>&1; then
+            echo "Patch already applied: $(basename "$p")"
+        else
+            echo "Applying patch: $(basename "$p")"
+            patch -p1 < "$p"
+        fi
+    done
+fi
+
+if [ "${BUILD_CLI}" = "1" ]; then
+    echo "=== Configure headless mscore-cli (4.7.8, wasm-cli) ==="
+    mkdir -p "${BUILD_DIR}/build-cli" "${OUT_CLI_DIR}"
+    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}/build-cli" \
+        -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
+        -DQT_HOST_PATH="${QT_HOST_PATH}" \
+        -DMUSESCORE_BUILD_CONFIGURATION="wasm-cli" \
+        -DMUSE_APP_BUILD_MODE="release" \
+        -DMUSESCORE_REVISION="00acf42" \
+        -DQHEADLESS_DIR="${QHEADLESS_DIR}" \
+        -DMUSE_COMPILE_USE_CCACHE=ON \
+        -DMUSE_COMPILE_USE_UNITY=ON
+
+    echo "=== Build headless mscore-cli (jobs=${JOBS}) ==="
+    ninja -C "${BUILD_DIR}/build-cli" -j "${JOBS}" MuseScoreStudio
+
+    echo "=== Collect mscore-cli artifacts ==="
+    JS_PATH="${SRC_DIR}/build.artifacts/mscore-cli.js"
+    WASM_PATH="${SRC_DIR}/build.artifacts/mscore-cli.wasm"
+    if [ ! -f "${JS_PATH}" ] || [ ! -f "${WASM_PATH}" ]; then
+        JS_PATH="$(find "${BUILD_DIR}/build-cli" -maxdepth 4 -name 'mscore-cli.js' | head -n1)"
+        WASM_PATH="$(find "${BUILD_DIR}/build-cli" -maxdepth 4 -name 'mscore-cli.wasm' | head -n1)"
+    fi
+    cp -f "${JS_PATH}" "${OUT_CLI_DIR}/mscore-cli.js"
+    cp -f "${WASM_PATH}" "${OUT_CLI_DIR}/mscore-cli.wasm"
+    if [ -f "${WORK_DIR}/cli/mscore-cli" ]; then
+        cp -f "${WORK_DIR}/cli/mscore-cli" "${OUT_CLI_DIR}/mscore-cli"
+        chmod +x "${OUT_CLI_DIR}/mscore-cli"
+    fi
+    if [ -f "${WORK_DIR}/notices/generate_notices.py" ]; then
+        python3 "${WORK_DIR}/notices/generate_notices.py" "${SRC_DIR}" "${WORK_DIR}" "${OUT_CLI_DIR}"
+    fi
+    ls -lah "${OUT_CLI_DIR}"
+fi
+
+if [ "${BUILD_WEB}" = "1" ]; then
+    echo "=== BUILD MuseScoreStudio (app-web) ==="
+    MUSE_APP_BUILD_MODE="dev" \
+    MUSESCORE_BUILD_CONFIGURATION="app-web" \
+    MUSESCORE_BUILD_NUMBER="1" \
+    MUSESCORE_REVISION="00acf42" \
+    MUSESCORE_DOWNLOAD_SOUNDFONT="ON" \
+    MUSESCORE_RUN_LRELEASE="OFF" \
+    bash ./ninja_build.sh -t release -j "${JOBS}"
+
+    echo "=== BUILD MuseAudio ==="
+    mkdir -p "${SRC_DIR}/build.audio.release"
+    cd "${SRC_DIR}/build.audio.release"
+    cmake ../src/web/audioengine \
+        -GNinja \
+        -DCMAKE_BUILD_TYPE="Release" \
+        -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
+        -DQT_HOST_PATH="${QT_HOST_PATH}"
+    ninja -j "${JOBS}"
+
+    echo "=== COLLECT app-web ARTIFACTS ==="
+    mkdir -p "${SRC_DIR}/build.artifacts/sound"
+    if [ -f "${SRC_DIR}/share/sound/MS Basic.sf3" ]; then
+        cp -f "${SRC_DIR}/share/sound/MS Basic.sf3" "${SRC_DIR}/build.artifacts/sound/MS Basic.sf3"
+    fi
+    rm -rf "${OUT_WEB_DIR}"
+    mkdir -p "${OUT_WEB_DIR}"
+    cp -a "${SRC_DIR}/build.artifacts/." "${OUT_WEB_DIR}/"
+    rm -f "${OUT_WEB_DIR}/mscore-cli.js" "${OUT_WEB_DIR}/mscore-cli.wasm"
+    if [ -f "${WORK_DIR}/notices/generate_notices.py" ]; then
+        python3 "${WORK_DIR}/notices/generate_notices.py" "${SRC_DIR}" "${WORK_DIR}" "${OUT_WEB_DIR}"
+    fi
+    ls -lah "${OUT_WEB_DIR}" "${OUT_WEB_DIR}/sound"
+fi

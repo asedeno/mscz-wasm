@@ -1,0 +1,1233 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/audio/CMakeLists.txt b/audio/CMakeLists.txt
+index 3cbff7025f..cb008a9921 100644
+--- a/audio/CMakeLists.txt
++++ b/audio/CMakeLists.txt
+@@ -53,9 +53,11 @@ add_library (${MODULE} STATIC
+ 
+ target_link_libraries (${MODULE}
+       ${QT_LIBRARIES}
+-      audiofile
+       mscoreapp
+       )
++if (HAS_AUDIOFILE OR (SOUNDFONT3 AND NOT EMSCRIPTEN))
++      target_link_libraries (${MODULE} audiofile)
++endif (HAS_AUDIOFILE OR (SOUNDFONT3 AND NOT EMSCRIPTEN))
+ 
+ if (NOT MSVC)
+    set_target_properties (
+diff --git a/audio/drivers/driver.cpp b/audio/drivers/driver.cpp
+index 0fca091c30..6bfe3913be 100644
+--- a/audio/drivers/driver.cpp
++++ b/audio/drivers/driver.cpp
+@@ -22,6 +22,10 @@
+ 
+ #include "mscore/preferences.h"
+ 
++#ifdef Q_OS_WASM
++#include "wasmaudio.h"
++#endif
++
+ #ifdef USE_JACK
+ #include "jackaudio.h"
+ #endif
+@@ -138,8 +142,17 @@ Driver* driverFactory(Seq* seq, QString driverName)
+        (void)useJackFlag; // avoid compiler warning
+ #endif
+ #endif
+-      if (driver == 0)
++      if (driver == 0) {
++#ifdef Q_OS_WASM
++            driver = new WasmAudioDriver(seq);
++            if (!driver->init()) {
++                  delete driver;
++                  driver = 0;
++                  }
++#else
+             qDebug("no audio driver found");
++#endif
++            }
+ 
+       return driver;
+       }
+diff --git a/audio/drivers/drivers.cmake b/audio/drivers/drivers.cmake
+index da7bff2fa7..3cec5bbd02 100644
+--- a/audio/drivers/drivers.cmake
++++ b/audio/drivers/drivers.cmake
+@@ -6,6 +6,10 @@ set (DRIVERS_SRC
+     ${DRIVERS_DIR}/driver.cpp
+     )
+ 
++if (EMSCRIPTEN)
++    set (DRIVERS_SRC ${DRIVERS_SRC} ${DRIVERS_DIR}/wasmaudio.cpp ${DRIVERS_DIR}/wasmaudio.h)
++endif (EMSCRIPTEN)
++
+ if ( NOT MINGW AND NOT MSVC )
+     if (USE_ALSA)
+           set (DRIVERS_SRC ${DRIVERS_SRC} ${DRIVERS_DIR}/alsa.cpp ${DRIVERS_DIR}/alsa.h ${DRIVERS_DIR}/alsamidi.h)
+diff --git a/audio/drivers/wasmaudio.cpp b/audio/drivers/wasmaudio.cpp
+new file mode 100644
+index 0000000000..5a355f70d0
+--- /dev/null
++++ b/audio/drivers/wasmaudio.cpp
+@@ -0,0 +1,575 @@
++//=============================================================================
++//  Clean-room WebAudio Driver for MuseScore (WebAssembly)
++//  SPDX-License-Identifier: GPL-2.0-only
++//  Copyright (c) 2026 Alejandro R. Sedeño and contributors
++//  Licensed under the GNU General Public License version 2.0 only.
++//=============================================================================
++
++#include "wasmaudio.h"
++#include "mscore/seq.h"
++#include "audio/midi/msynthesizer.h"
++#include "libmscore/mscore.h"
++
++#include <QAbstractEventDispatcher>
++#include <emscripten.h>
++#include <math.h>
++
++namespace Ms {
++
++namespace {
++
++EM_JS(void, wasm_audio_js_init, (int targetSampleRate), {
++      if (typeof window === 'undefined' || window.__ms3Audio) return;
++
++      const st = {
++            sampleRate: targetSampleRate || 44100,
++            ctx: null,
++            workletNode: null,
++            scriptNode: null,
++            mode: 'none',
++            initializingWorklet: false,
++            pendingChunks: [],
++            readOffset: 0,
++            pendingFrames: 0,
++            workletPushedFrames: 0,
++            workletConsumedFrames: 0,
++            flushEpoch: 0,
++            active: false,
++            lastSimDrainMs: 0,
++            totalFramesPushed: 0,
++            maxAbsSample: 0.0
++      };
++      window.__ms3Audio = st;
++
++      function wakeQt() {
++            if (window.__qcanvas2dWake) {
++                  const w = window.__qcanvas2dWake;
++                  window.__qcanvas2dWake = null;
++                  w();
++            }
++      }
++      st.wakeQt = wakeQt;
++
++      function attachScriptProcessorFallback(ctx) {
++            if (st.scriptNode || st.workletNode) return;
++            try {
++                  const node = ctx.createScriptProcessor(1024, 0, 2);
++                  node.onaudioprocess = function(ev) {
++                        const outL = ev.outputBuffer.getChannelData(0);
++                        const outR = ev.outputBuffer.getChannelData(1);
++                        const n = outL.length;
++                        let written = 0;
++                        while (written < n && st.pendingChunks.length > 0) {
++                              const head = st.pendingChunks[0];
++                              const headFrames = (head.length >> 1);
++                              const avail = headFrames - st.readOffset;
++                              const take = Math.min(n - written, avail);
++                              let srcIdx = st.readOffset << 1;
++                              for (let i = 0; i < take; i++) {
++                                    outL[written + i] = head[srcIdx++];
++                                    outR[written + i] = head[srcIdx++];
++                              }
++                              written += take;
++                              st.readOffset += take;
++                              st.pendingFrames -= take;
++                              if (st.readOffset >= headFrames) {
++                                    st.pendingChunks.shift();
++                                    st.readOffset = 0;
++                              }
++                        }
++                        if (st.pendingFrames < 0) st.pendingFrames = 0;
++                        for (let i = written; i < n; i++) {
++                              outL[i] = 0.0;
++                              outR[i] = 0.0;
++                        }
++                        if (st.active && st.pendingFrames < 2560) {
++                              wakeQt();
++                        }
++                  };
++                  node.connect(ctx.destination);
++                  st.scriptNode = node;
++                  st.mode = 'scriptprocessor';
++            } catch (err) {
++                  console.warn('[ms3-audio] ScriptProcessor fallback failed:', err);
++            }
++      }
++
++      function forwardPendingToWorklet() {
++            if (!st.workletNode || !st.ctx || st.ctx.state !== 'running') return;
++            while (st.pendingChunks.length > 0) {
++                  let chunk = st.pendingChunks.shift();
++                  if (st.readOffset > 0) {
++                        chunk = chunk.slice(st.readOffset << 1);
++                        st.readOffset = 0;
++                  }
++                  const f = chunk.length >> 1;
++                  if (f > 0) {
++                        st.workletPushedFrames += f;
++                        st.workletNode.port.postMessage({ cmd: 'push', epoch: st.flushEpoch, samples: chunk }, [chunk.buffer]);
++                  }
++            }
++            st.pendingFrames = 0;
++      }
++
++      function initAudioGraph() {
++            const AC = window.AudioContext || window.webkitAudioContext;
++            if (!AC) return;
++
++            if (!st.ctx) {
++                  try {
++                        st.ctx = new AC({ sampleRate: st.sampleRate, latencyHint: 'interactive' });
++                  } catch (_) {
++                        try { st.ctx = new AC(); } catch (e2) { return; }
++                  }
++                  if (st.ctx && st.ctx.sampleRate > 0) {
++                        st.sampleRate = st.ctx.sampleRate | 0;
++                  }
++                  if (st.ctx && st.ctx.addEventListener) {
++                        st.ctx.addEventListener('statechange', () => {
++                              if (st.ctx && st.ctx.state === 'running') {
++                                    forwardPendingToWorklet();
++                                    if (st.active) wakeQt();
++                              }
++                        });
++                  }
++            }
++
++            const ctx = st.ctx;
++            if (ctx.state === 'suspended') {
++                  ctx.resume().catch(() => {});
++            }
++
++            if (st.workletNode || st.scriptNode || st.initializingWorklet) return;
++
++            if (ctx.audioWorklet && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
++                  st.initializingWorklet = true;
++                  const workletSrc = [
++                        'class Ms3PcmProcessor extends AudioWorkletProcessor {',
++                        '  constructor() {',
++                        '    super();',
++                        '    this.queue = [];',
++                        '    this.readOffset = 0;',
++                        '    this.queuedFrames = 0;',
++                        '    this.consumedFrames = 0;',
++                        '    this.epoch = 0;',
++                        '    this.framesSinceReport = 0;',
++                        '    this.lowNotified = false;',
++                        '    this.port.onmessage = (e) => {',
++                        '      const d = e.data;',
++                        '      if (!d) return;',
++                        '      if (d.cmd === "push" && d.samples) {',
++                        '        if (typeof d.epoch === "number" && d.epoch < this.epoch) return;',
++                        '        const f = d.samples.length >> 1;',
++                        '        if (f > 0) {',
++                        '          this.queue.push(d.samples);',
++                        '          this.queuedFrames += f;',
++                        '          if (this.queuedFrames >= 2560) this.lowNotified = false;',
++                        '        }',
++                        '      } else if (d.cmd === "flush") {',
++                        '        this.queue.length = 0;',
++                        '        this.readOffset = 0;',
++                        '        this.queuedFrames = 0;',
++                        '        this.consumedFrames = 0;',
++                        '        if (typeof d.epoch === "number") this.epoch = d.epoch;',
++                        '        this.lowNotified = false;',
++                        '        this.port.postMessage({ epoch: this.epoch, consumed: 0, needPump: true });',
++                        '      }',
++                        '    };',
++                        '  }',
++                        '  process(inputs, outputs) {',
++                        '    const out = outputs[0];',
++                        '    if (!out || out.length < 2) return true;',
++                        '    const outL = out[0];',
++                        '    const outR = out[1];',
++                        '    const n = outL.length;',
++                        '    let written = 0;',
++                        '    while (written < n && this.queue.length > 0) {',
++                        '      const head = this.queue[0];',
++                        '      const headFrames = head.length >> 1;',
++                        '      const avail = headFrames - this.readOffset;',
++                        '      const take = Math.min(n - written, avail);',
++                        '      let srcIdx = this.readOffset << 1;',
++                        '      for (let i = 0; i < take; i++) {',
++                        '        outL[written + i] = head[srcIdx++];',
++                        '        outR[written + i] = head[srcIdx++];',
++                        '      }',
++                        '      written += take;',
++                        '      this.readOffset += take;',
++                        '      this.queuedFrames -= take;',
++                        '      this.consumedFrames += take;',
++                        '      if (this.readOffset >= headFrames) {',
++                        '        this.queue.shift();',
++                        '        this.readOffset = 0;',
++                        '      }',
++                        '    }',
++                        '    for (let i = written; i < n; i++) {',
++                        '      outL[i] = 0.0;',
++                        '      outR[i] = 0.0;',
++                        '    }',
++                        '    this.framesSinceReport += n;',
++                        '    const low = this.queuedFrames < 2560;',
++                        '    if ((low && !this.lowNotified) || this.framesSinceReport >= 512) {',
++                        '      if (low) this.lowNotified = true;',
++                        '      this.framesSinceReport = 0;',
++                        '      this.port.postMessage({ epoch: this.epoch, consumed: this.consumedFrames, needPump: low });',
++                        '    }',
++                        '    return true;',
++                        '  }',
++                        '}',
++                        'registerProcessor("ms3-pcm-processor", Ms3PcmProcessor);'
++                  ].join('\n');
++
++                  const blobUrl = URL.createObjectURL(new Blob([workletSrc], { type: 'application/javascript' }));
++                  ctx.audioWorklet.addModule(blobUrl).then(() => {
++                        URL.revokeObjectURL(blobUrl);
++                        const node = new AudioWorkletNode(ctx, 'ms3-pcm-processor', {
++                              numberOfInputs: 0,
++                              numberOfOutputs: 1,
++                              outputChannelCount: [2]
++                        });
++                        node.port.onmessage = (e) => {
++                              const d = e.data;
++                              if (!d || d.epoch !== st.flushEpoch) return;
++                              st.workletConsumedFrames = d.consumed | 0;
++                              if (d.needPump && st.active) {
++                                    wakeQt();
++                              }
++                        };
++                        node.connect(ctx.destination);
++                        st.workletNode = node;
++                        st.mode = 'audioworklet';
++                        st.initializingWorklet = false;
++
++                        forwardPendingToWorklet();
++                  }).catch((err) => {
++                        URL.revokeObjectURL(blobUrl);
++                        st.initializingWorklet = false;
++                        console.warn('[ms3-audio] AudioWorklet unavailable, falling back to ScriptProcessor:', err);
++                        attachScriptProcessorFallback(ctx);
++                  });
++            } else {
++                  attachScriptProcessorFallback(ctx);
++            }
++      }
++
++      st.ensureRunning = initAudioGraph;
++
++      const gestureEvents = ['pointerdown', 'mousedown', 'keydown', 'touchstart'];
++      const onGesture = () => {
++            initAudioGraph();
++            if (st.ctx && st.ctx.state === 'running' && (st.workletNode || st.scriptNode)) {
++                  for (const ev of gestureEvents) {
++                        window.removeEventListener(ev, onGesture, true);
++                  }
++            }
++      };
++      for (const ev of gestureEvents) {
++            window.addEventListener(ev, onGesture, true);
++      }
++});
++
++EM_JS(void, wasm_audio_js_ensure_running, (), {
++      if (typeof window === 'undefined') return;
++      const st = window.__ms3Audio;
++      if (st && st.ensureRunning) {
++            st.ensureRunning();
++      }
++});
++
++EM_JS(void, wasm_audio_js_set_active, (int active), {
++      if (typeof window === 'undefined') return;
++      const st = window.__ms3Audio;
++      if (!st) return;
++      const next = !!active;
++      if (next && !st.active) {
++            st.lastSimDrainMs = Date.now();
++      }
++      st.active = next;
++});
++
++EM_JS(int, wasm_audio_js_get_sample_rate, (), {
++      if (typeof window === 'undefined' || !window.__ms3Audio) return 44100;
++      return (window.__ms3Audio.sampleRate | 0) || 44100;
++});
++
++EM_JS(int, wasm_audio_js_queued_frames, (), {
++      if (typeof window === 'undefined') return 0;
++      const st = window.__ms3Audio;
++      if (!st) return 0;
++
++      if (st.workletNode && st.ctx && st.ctx.state === 'running') {
++            return Math.max(0, (st.workletPushedFrames - st.workletConsumedFrames) | 0);
++      }
++      if (st.scriptNode && st.ctx && st.ctx.state === 'running') {
++            return st.pendingFrames | 0;
++      }
++
++      // If WebAudio is not actively draining (e.g. headless Node test or pre-gesture),
++      // drain simulated queue at wall-clock sampleRate so transport & cursor advance naturally.
++      if (st.pendingFrames > 0) {
++            const now = Date.now();
++            const dt = st.lastSimDrainMs > 0 ? (now - st.lastSimDrainMs) : 0;
++            if (dt > 0) {
++                  const drained = Math.floor((dt * st.sampleRate) / 1000);
++                  if (drained > 0) {
++                        st.lastSimDrainMs = now;
++                        let rem = drained;
++                        while (rem > 0 && st.pendingChunks.length > 0) {
++                              const head = st.pendingChunks[0];
++                              const avail = (head.length >> 1) - st.readOffset;
++                              if (rem >= avail) {
++                                    rem -= avail;
++                                    st.pendingChunks.shift();
++                                    st.readOffset = 0;
++                              } else {
++                                    st.readOffset += rem;
++                                    rem = 0;
++                              }
++                        }
++                        st.pendingFrames = Math.max(0, st.pendingFrames - drained);
++                  }
++            } else if (st.lastSimDrainMs === 0) {
++                  st.lastSimDrainMs = now;
++            }
++      }
++      return st.pendingFrames | 0;
++});
++
++EM_JS(void, wasm_audio_js_push, (const float* interleavedPtr, int frames), {
++      if (typeof window === 'undefined') return;
++      const st = window.__ms3Audio;
++      if (!st || frames <= 0 || !interleavedPtr) return;
++
++      const sampleCount = frames << 1;
++      const startIdx = interleavedPtr >> 2;
++      const chunk = new Float32Array(sampleCount);
++      chunk.set(HEAPF32.subarray(startIdx, startIdx + sampleCount));
++
++      let maxAbs = st.maxAbsSample;
++      for (let i = 0; i < sampleCount; i += 4) {
++            const a = Math.abs(chunk[i]);
++            if (a > maxAbs) maxAbs = a;
++      }
++      st.maxAbsSample = maxAbs;
++      st.totalFramesPushed += frames;
++
++      if (typeof window.__ms3OnAudioChunk === 'function') {
++            try { window.__ms3OnAudioChunk(chunk, frames); } catch (_) {}
++      }
++
++      if (st.workletNode && st.ctx && st.ctx.state === 'running') {
++            if (st.pendingChunks.length > 0) {
++                  // Drain any remaining pre-running chunks in order first
++                  while (st.pendingChunks.length > 0) {
++                        let head = st.pendingChunks.shift();
++                        if (st.readOffset > 0) {
++                              head = head.slice(st.readOffset << 1);
++                              st.readOffset = 0;
++                        }
++                        const hf = head.length >> 1;
++                        if (hf > 0) {
++                              st.workletPushedFrames += hf;
++                              st.workletNode.port.postMessage({ cmd: 'push', epoch: st.flushEpoch, samples: head }, [head.buffer]);
++                        }
++                  }
++                  st.pendingFrames = 0;
++            }
++            st.workletPushedFrames += frames;
++            st.workletNode.port.postMessage({ cmd: 'push', epoch: st.flushEpoch, samples: chunk }, [chunk.buffer]);
++      } else {
++            if (st.pendingFrames === 0) st.lastSimDrainMs = Date.now();
++            st.pendingChunks.push(chunk);
++            st.pendingFrames += frames;
++            // Cap pre-gesture pending buffer to ~100ms so first gesture plays fresh audio
++            while (st.pendingFrames > 4608 && st.pendingChunks.length > 1) {
++                  const dropped = st.pendingChunks.shift();
++                  const droppedFrames = (dropped.length >> 1) - st.readOffset;
++                  st.readOffset = 0;
++                  st.pendingFrames = Math.max(0, st.pendingFrames - droppedFrames);
++            }
++      }
++});
++
++EM_JS(void, wasm_audio_js_flush, (), {
++      if (typeof window === 'undefined') return;
++      const st = window.__ms3Audio;
++      if (!st) return;
++      st.flushEpoch = (st.flushEpoch + 1) | 0;
++      st.pendingChunks.length = 0;
++      st.readOffset = 0;
++      st.pendingFrames = 0;
++      st.workletPushedFrames = 0;
++      st.workletConsumedFrames = 0;
++      st.lastSimDrainMs = Date.now();
++      if (st.workletNode) {
++            st.workletNode.port.postMessage({ cmd: 'flush', epoch: st.flushEpoch });
++      }
++});
++
++} // namespace
++
++WasmAudioDriver::WasmAudioDriver(Seq* s)
++   : Driver(s)
++   , _state(Transport::STOP)
++   , _sampleRate(44100)
++   , _tailFramesRemaining(0)
++   , _running(false)
++   , _inPump(false)
++   , _inProcess(false)
++   , _jsActive(false)
++      {
++      }
++
++WasmAudioDriver::~WasmAudioDriver()
++      {
++      stop();
++      }
++
++bool WasmAudioDriver::init(bool)
++      {
++      wasm_audio_js_init(_sampleRate);
++      return true;
++      }
++
++bool WasmAudioDriver::start(bool)
++      {
++      if (_running)
++            return true;
++      if (auto* disp = QAbstractEventDispatcher::instance()) {
++            _awakeConn = QObject::connect(disp, &QAbstractEventDispatcher::awake, [this]() {
++                  pumpAudio();
++                  });
++            _blockConn = QObject::connect(disp, &QAbstractEventDispatcher::aboutToBlock, [this]() {
++                  pumpAudio();
++                  });
++            }
++      _running = true;
++      return true;
++      }
++
++bool WasmAudioDriver::stop()
++      {
++      if (!_running)
++            return true;
++      _state = Transport::STOP;
++      _running = false;
++      QObject::disconnect(_awakeConn);
++      QObject::disconnect(_blockConn);
++      wasm_audio_js_flush();
++      if (_jsActive) {
++            _jsActive = false;
++            wasm_audio_js_set_active(0);
++            }
++      return true;
++      }
++
++void WasmAudioDriver::startTransport()
++      {
++      _state = Transport::PLAY;
++      const int minTail = (_sampleRate * 3) / 2;
++      if (_tailFramesRemaining < minTail)
++            _tailFramesRemaining = minTail;
++      wasm_audio_js_ensure_running();
++      }
++
++void WasmAudioDriver::stopTransport()
++      {
++      _state = Transport::STOP;
++      // Flush buffered audio immediately on user Stop, but let the final chord play out
++      // naturally if Seq::process() itself reached the end of the score.
++      if (!_inProcess) {
++            wasm_audio_js_flush();
++            }
++      }
++
++void WasmAudioDriver::seekTransport(int)
++      {
++      if (!_inProcess) {
++            wasm_audio_js_flush();
++            }
++      }
++
++void WasmAudioDriver::pumpAudio()
++      {
++      if (!_running || _inPump || !seq)
++            return;
++
++      const int actualRate = wasm_audio_js_get_sample_rate();
++      if (actualRate >= 8000 && actualRate <= 192000 && actualRate != _sampleRate) {
++            _sampleRate = actualRate;
++            MScore::sampleRate = actualRate;
++            if (seq->synti()) {
++                  seq->synti()->setSampleRate(float(actualRate));
++                  seq->synti()->init();
++                  }
++            }
++
++      const bool transportPlaying = (_state == Transport::PLAY);
++      const bool seqPlaying = seq->isPlaying();
++      const bool hasPending = seq->hasPendingAudioWork();
++
++      if (transportPlaying || seqPlaying || hasPending) {
++            const int minTail = (_sampleRate * 3) / 2;
++            if (_tailFramesRemaining < minTail)
++                  _tailFramesRemaining = minTail;
++            if (hasPending)
++                  wasm_audio_js_ensure_running();
++            }
++
++      if (!transportPlaying && !seqPlaying && !hasPending && _tailFramesRemaining <= 0) {
++            if (_jsActive) {
++                  _jsActive = false;
++                  wasm_audio_js_set_active(0);
++                  }
++            return;
++            }
++
++      _inPump = true;
++      if (!_jsActive) {
++            _jsActive = true;
++            wasm_audio_js_set_active(1);
++            }
++
++      // ~93ms cushion during continuous score playback; ~46ms low-latency cushion for note preview
++      const int targetFrames = (transportPlaying || seqPlaying) ? 4096 : 2048;
++      static constexpr unsigned CHUNK = 512;
++      float buf[CHUNK * 2];
++
++      int queued = wasm_audio_js_queued_frames();
++      int chunksThisTurn = 0;
++
++      while (queued < targetFrames && chunksThisTurn < 12) {
++            _inProcess = true;
++            seq->process(CHUNK, buf);
++            _inProcess = false;
++
++            float peak = 0.0f;
++            for (unsigned i = 0; i < CHUNK * 2; ++i) {
++                  const float a = fabsf(buf[i]);
++                  if (a > peak)
++                        peak = a;
++                  }
++
++            if (peak > 1e-5f) {
++                  const int activeTail = _sampleRate / 2;
++                  if (_tailFramesRemaining < activeTail)
++                        _tailFramesRemaining = activeTail;
++                  }
++            else if (_state != Transport::PLAY && !seq->isPlaying() && !seq->hasPendingAudioWork()) {
++                  _tailFramesRemaining -= static_cast<int>(CHUNK);
++                  if (_tailFramesRemaining < 0)
++                        _tailFramesRemaining = 0;
++                  }
++
++            wasm_audio_js_push(buf, static_cast<int>(CHUNK));
++            queued += static_cast<int>(CHUNK);
++            ++chunksThisTurn;
++
++            if (_state != Transport::PLAY && !seq->isPlaying() && !seq->hasPendingAudioWork() && _tailFramesRemaining <= 0)
++                  break;
++            }
++
++      _inPump = false;
++      }
++
++} // namespace Ms
+diff --git a/audio/drivers/wasmaudio.h b/audio/drivers/wasmaudio.h
+new file mode 100644
+index 0000000000..06e4b8f653
+--- /dev/null
++++ b/audio/drivers/wasmaudio.h
+@@ -0,0 +1,46 @@
++//=============================================================================
++//  Clean-room WebAudio Driver for MuseScore (WebAssembly)
++//  SPDX-License-Identifier: GPL-2.0-only
++//  Copyright (c) 2026 Alejandro R. Sedeño and contributors
++//  Licensed under the GNU General Public License version 2.0 only.
++//=============================================================================
++
++#ifndef __WASMAUDIO_H__
++#define __WASMAUDIO_H__
++
++#include <QObject>
++#include "driver.h"
++
++namespace Ms {
++
++class WasmAudioDriver : public Driver {
++      Transport _state;
++      int _sampleRate;
++      int _tailFramesRemaining;
++      bool _running;
++      bool _inPump;
++      bool _inProcess;
++      bool _jsActive;
++      QMetaObject::Connection _awakeConn;
++      QMetaObject::Connection _blockConn;
++
++   public:
++      explicit WasmAudioDriver(Seq* s);
++      ~WasmAudioDriver() override;
++
++      bool init(bool hot = false) override;
++      bool start(bool hotPlug = false) override;
++      bool stop() override;
++      void stopTransport() override;
++      void startTransport() override;
++      void seekTransport(int utick) override;
++      Transport getState() override { return _state; }
++      int sampleRate() const override { return _sampleRate; }
++      int bufferSize() override { return 512; }
++
++      void pumpAudio();
++      };
++
++} // namespace Ms
++
++#endif
+diff --git a/audio/midi/fluid/fluidgui.cpp b/audio/midi/fluid/fluidgui.cpp
+index e66934e55d..db1391ab36 100644
+--- a/audio/midi/fluid/fluidgui.cpp
++++ b/audio/midi/fluid/fluidgui.cpp
+@@ -118,7 +118,9 @@ FluidGui::FluidGui(Synthesizer* s)
+       connect(soundFontAdd,    SIGNAL(clicked()), SLOT(soundFontAddClicked()));
+       connect(soundFontDelete, SIGNAL(clicked()), SLOT(soundFontDeleteClicked()));
+       connect(soundFonts,      SIGNAL(itemSelectionChanged ()),  SLOT(updateUpDownButtons()));
++#ifndef Q_OS_WASM
+       connect(&_futureWatcher, SIGNAL(finished()), this, SLOT(onSoundFontLoaded()));
++#endif
+       _progressDialog = new QProgressDialog(tr("Loading…"), tr("Cancel"), 0, 100, 0, Qt::FramelessWindowHint);
+       _progressDialog->reset(); // required for Qt 5.5, see QTBUG-47042
+       connect(_progressDialog, SIGNAL(canceled()), this, SLOT(cancelLoadClicked()));
+@@ -220,12 +222,17 @@ void FluidGui::soundFontDownClicked()
+ 
+ void FluidGui::loadSoundFontsAsync(QStringList sfonts)
+       {
++#ifdef Q_OS_WASM
++      fluid()->loadSoundFonts(sfonts);
++      synthesizerChanged();
++#else
+       QFuture<bool> future = QtConcurrent::run(fluid(), &FluidS::Fluid::loadSoundFonts, sfonts);
+       _futureWatcher.setFuture(future);
+       _progressTimer->start(1000);
+       _progressDialog->exec();
+ 
+       synthesizerChanged();
++#endif
+       }
+ 
+ //---------------------------------------------------------
+@@ -329,10 +336,15 @@ void FluidGui::loadSf()
+       else {
+             _loadedSfName = sfName;
+             _loadedSfPath = sfPath;
++#ifdef Q_OS_WASM
++            _syncLoadedResult = fluid()->addSoundFont(sfPath);
++            onSoundFontLoaded();
++#else
+             QFuture<bool> future = QtConcurrent::run(fluid(), &FluidS::Fluid::addSoundFont, sfPath);
+             _futureWatcher.setFuture(future);
+             _progressTimer->start(1000);
+             _progressDialog->exec();
++#endif
+             }
+       }
+ 
+@@ -342,7 +354,11 @@ void FluidGui::loadSf()
+ 
+ void FluidGui::onSoundFontLoaded()
+       {
++#ifdef Q_OS_WASM
++      bool loaded = _syncLoadedResult;
++#else
+       bool loaded = _futureWatcher.result();
++#endif
+       bool wasNotCanceled = !_progressDialog->wasCanceled();
+       _progressTimer->stop();
+       _progressDialog->reset();
+diff --git a/audio/midi/fluid/fluidgui.h b/audio/midi/fluid/fluidgui.h
+index 7226f695ce..553eb3bfff 100644
+--- a/audio/midi/fluid/fluidgui.h
++++ b/audio/midi/fluid/fluidgui.h
+@@ -54,7 +54,10 @@ class SfListDialog : public QDialog {
+ class FluidGui : public Ms::SynthesizerGui, Ui::FluidGui {
+       Q_OBJECT
+ 
++#ifndef Q_OS_WASM
+       QFutureWatcher<bool> _futureWatcher;
++#endif
++      bool _syncLoadedResult = false;
+       QString _loadedSfPath;
+       QString _loadedSfName;
+       QProgressDialog* _progressDialog;
+diff --git a/audio/midi/fluid/sfont3.cpp b/audio/midi/fluid/sfont3.cpp
+index 97c32df36c..55a4c6fdef 100644
+--- a/audio/midi/fluid/sfont3.cpp
++++ b/audio/midi/fluid/sfont3.cpp
+@@ -1,17 +1,143 @@
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <math.h>
++#include <limits.h>
++#include <vector>
+ #include "sfont.h"
++
++#ifdef Q_OS_WASM
++#define OV_EXCLUDE_STATIC_CALLBACKS
++#include <vorbis/vorbisfile.h>
++#else
+ #include "audiofile/audiofile.h"
++#endif
+ 
+ namespace FluidS {
+ 
++#ifdef Q_OS_WASM
++namespace {
++
++struct MemOggBuffer {
++      const char* data;
++      int size;
++      int pos;
++      };
++
++static size_t memOggRead(void* ptr, size_t size, size_t nmemb, void* datasource)
++      {
++      MemOggBuffer* mb = static_cast<MemOggBuffer*>(datasource);
++      if (!mb || size == 0 || nmemb == 0 || mb->pos >= mb->size)
++            return 0;
++      size_t bytes = size * nmemb;
++      const size_t avail = static_cast<size_t>(mb->size - mb->pos);
++      if (bytes > avail)
++            bytes = (avail / size) * size;
++      if (bytes > 0) {
++            memcpy(ptr, mb->data + mb->pos, bytes);
++            mb->pos += static_cast<int>(bytes);
++            }
++      return bytes / size;
++      }
++
++static int memOggSeek(void* datasource, ogg_int64_t offset, int whence)
++      {
++      MemOggBuffer* mb = static_cast<MemOggBuffer*>(datasource);
++      if (!mb)
++            return -1;
++      ogg_int64_t next = 0;
++      switch (whence) {
++            case SEEK_SET: next = offset; break;
++            case SEEK_CUR: next = mb->pos + offset; break;
++            case SEEK_END: next = mb->size + offset; break;
++            default: return -1;
++            }
++      if (next < 0 || next > mb->size)
++            return -1;
++      mb->pos = static_cast<int>(next);
++      return 0;
++      }
++
++static long memOggTell(void* datasource)
++      {
++      MemOggBuffer* mb = static_cast<MemOggBuffer*>(datasource);
++      return mb ? mb->pos : -1;
++      }
++
++} // namespace
++#endif
++
+ //---------------------------------------------------------
+ //   decompressOggVorbis
+ //---------------------------------------------------------
+ 
+ bool Sample::decompressOggVorbis(char* src, int size)
+       {
++#ifdef Q_OS_WASM
++      start = 0;
++      end   = 0;
++      if (!src || size <= 0) {
++            setValid(false);
++            return false;
++            }
++
++      MemOggBuffer mb { src, size, 0 };
++      ov_callbacks cb { memOggRead, memOggSeek, nullptr, memOggTell };
++      OggVorbis_File vf;
++      if (ov_open_callbacks(&mb, &vf, nullptr, 0, cb) < 0) {
++            qDebug("Sample::decompressOggVorbis: ov_open_callbacks failed");
++            setValid(false);
++            return false;
++            }
++
++      vorbis_info* vi = ov_info(&vf, -1);
++      const int channels = (vi && vi->channels > 0) ? vi->channels : 1;
++      const ogg_int64_t totalPcm = ov_pcm_total(&vf, -1);
++
++      std::vector<float> pcmF;
++      if (totalPcm > 0 && totalPcm < 32 * 1024 * 1024)
++            pcmF.reserve(static_cast<size_t>(totalPcm) * static_cast<size_t>(channels));
++
++      for (;;) {
++            float** pcm = nullptr;
++            int section = 0;
++            const long rn = ov_read_float(&vf, &pcm, 4096, &section);
++            if (rn <= 0)
++                  break;
++            for (long f = 0; f < rn; ++f) {
++                  for (int c = 0; c < channels; ++c)
++                        pcmF.push_back(pcm[c][f]);
++                  }
++            }
++      ov_clear(&vf);
++
++      const int frames = static_cast<int>(pcmF.size()) / channels;
++      if (frames <= 0) {
++            setValid(false);
++            return false;
++            }
++
++      float maxSignal = 0.0f;
++      for (float v : pcmF) {
++            const float av = fabsf(v);
++            if (av > maxSignal)
++                  maxSignal = av;
++            }
++      const float adjScale = (maxSignal > 1.0f) ? (1.0f / maxSignal) : 1.0f;
++
++      const size_t totalSamples = static_cast<size_t>(frames) * static_cast<size_t>(channels);
++      data = new short[totalSamples];
++      for (size_t i = 0; i < totalSamples; ++i) {
++            const float s = pcmF[i] * adjScale;
++            long q = lrintf(s * (s > 0.0f ? float(SHRT_MAX) : float(-SHRT_MIN)));
++            if (q > SHRT_MAX)
++                  q = SHRT_MAX;
++            else if (q < SHRT_MIN)
++                  q = SHRT_MIN;
++            data[i] = static_cast<short>(q);
++            }
++      end = frames - 1;
++#else
+       AudioFile af;
+       QByteArray ba(src, size);
+ 
+@@ -29,8 +155,9 @@ bool Sample::decompressOggVorbis(char* src, int size)
+             data = 0;
+             }
+       end = frames - 1;
++#endif
+ 
+-      if (loopend > end ||loopstart >= loopend || loopstart <= start) {
++      if (loopend > end || loopstart >= loopend || loopstart <= start) {
+             /* can pad loop by 8 samples and ensure at least 4 for loop (2*8+4) */
+             if ((end - start) >= 20) {
+                   loopstart = start + 8;
+diff --git a/audio/midi/midi.cmake b/audio/midi/midi.cmake
+index c9a12a8f49..1c4b9942a7 100644
+--- a/audio/midi/midi.cmake
++++ b/audio/midi/midi.cmake
+@@ -15,10 +15,12 @@ set (FLUID_SRC
+     ${FLUID_DIR}/mod.cpp
+     ${FLUID_DIR}/sfont.cpp
+     ${FLUID_DIR}/sfont.h
+-    ${FLUID_DIR}/sfont3.cpp
+     ${FLUID_DIR}/voice.cpp
+     ${FLUID_DIR}/voice.h
+     )
++if (SOUNDFONT3)
++    list(APPEND FLUID_SRC ${FLUID_DIR}/sfont3.cpp)
++endif (SOUNDFONT3)
+ 
+ set (FLUID_UI
+     ${FLUID_DIR}/fluid_gui.ui
+diff --git a/mscore/seq.cpp b/mscore/seq.cpp
+index eca7c082fc..70b9f60fda 100644
+--- a/mscore/seq.cpp
++++ b/mscore/seq.cpp
+@@ -46,8 +46,10 @@
+ 
+ #include "click.h"
+ 
++#ifndef Q_OS_WASM
+ #define OV_EXCLUDE_STATIC_CALLBACKS
+ #include <vorbis/vorbisfile.h>
++#endif
+ 
+ #ifdef USE_PORTMIDI
+ #if defined(Q_OS_MAC) || defined(Q_OS_WIN)
+@@ -64,7 +66,9 @@ Seq* seq;
+ static const int guiRefresh   = 10;       // Hz
+ static const int peakHoldTime = 1400;     // msec
+ static const int peakHold     = (peakHoldTime * guiRefresh) / 1000;
++#ifndef Q_OS_WASM
+ static OggVorbis_File vf;
++#endif
+ 
+ static constexpr int minUtickBufferSize = 480 * 4 * 10; // about 10 measures of 4/4 time signature
+ 
+@@ -72,6 +76,7 @@ static constexpr int minUtickBufferSize = 480 * 4 * 10; // about 10 measures of
+ static const int AUDIO_BUFFER_SIZE = 1024 * 512;  // 2 MB
+ #endif
+ 
++#ifndef Q_OS_WASM
+ //---------------------------------------------------------
+ //   VorbisData
+ //---------------------------------------------------------
+@@ -139,6 +144,7 @@ static long ovTell(void* datasource)
+       VorbisData* vd = (VorbisData*)datasource;
+       return vd->pos;
+       }
++#endif // Q_OS_WASM
+ 
+ //---------------------------------------------------------
+ //   Seq
+@@ -208,10 +214,12 @@ Seq::~Seq()
+ 
+ void Seq::setScoreView(ScoreView* v)
+       {
++#ifndef Q_OS_WASM
+       if (oggInit) {
+             ov_clear(&vf);
+             oggInit = false;
+             }
++#endif
+       if (cv !=v && cs) {
+             unmarkNotes();
+             stopWait();
+@@ -349,6 +357,7 @@ void Seq::start()
+ 
+       allowBackgroundRendering = true;
+       collectEvents(getPlayStartUtick());
++#ifndef Q_OS_WASM
+       if (cs->playMode() == PlayMode::AUDIO) {
+             if (!oggInit) {
+                   vorbisData.pos  = 0;
+@@ -360,6 +369,7 @@ void Seq::start()
+                   oggInit = true;
+                   }
+             }
++#endif
+ 
+       if (!preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) || (preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) && state == Transport::STOP))
+             seek(getPlayStartUtick());
+@@ -386,18 +396,22 @@ void Seq::stop()
+             return;
+ 
+       allowBackgroundRendering = false;
++#ifndef Q_OS_WASM
+       if (oggInit) {
+             ov_clear(&vf);
+             oggInit = false;
+             }
++#endif
+       if (!_driver)
+             return;
+       if (!preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) || (preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) && _driver->getState() == Transport::PLAY))
+             stopTransport();
+       if (cv)
+             cv->setCursorOn(false);
++#ifndef Q_OS_WASM
+       if (midiRenderFuture.isRunning())
+             midiRenderFuture.waitForFinished();
++#endif
+       if (cs) {
+             cs->setUpdateAll();
+             cs->update();
+@@ -411,6 +425,14 @@ void Seq::stop()
+ void Seq::stopWait()
+       {
+       stop();
++#ifdef Q_OS_WASM
++      if (state != Transport::STOP) {
++            state = Transport::STOP;
++            if (cs)
++                  stopNotes(-1, true);
++            guiStop();
++            }
++#else
+       QWaitCondition sleep;
+       int idx = 0;
+       while (state != Transport::STOP) {
+@@ -421,6 +443,7 @@ void Seq::stopWait()
+             ++idx;
+             Q_ASSERT(idx <= 10);
+             }
++#endif
+       }
+ 
+ //---------------------------------------------------------
+@@ -871,6 +894,13 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
+                               framePos     += n;
+                               }
+                         else {
++#ifdef Q_OS_WASM
++                              *pPlayFrame  += n;
++                              framesRemain -= n;
++                              framePos     += n;
++                              p            += n * 2;
++                              n             = 0;
++#else
+                               while (n > 0) {
+                                     int section;
+                                     float** pcm;
+@@ -886,6 +916,7 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
+                                     framePos     += rn;
+                                     n            -= rn;
+                                     }
++#endif
+                               }
+                         }
+                   const NPlayEvent& event = (*pPlayPos)->second;
+@@ -909,6 +940,10 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
+                         *pPlayFrame += framesRemain;
+                         }
+                   else {
++#ifdef Q_OS_WASM
++                        *pPlayFrame += framesRemain;
++                        framesRemain = 0;
++#else
+                         int n = framesRemain;
+                         while (n > 0) {
+                               int section;
+@@ -925,6 +960,7 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
+                               framePos     += rn;
+                               n            -= rn;
+                               }
++#endif
+                         }
+                   }
+             if (*pPlayPos == pEventsEnd) {
+@@ -1073,8 +1109,10 @@ void Seq::collectEvents(int utick)
+ 
+       mutex.lock();
+ 
++#ifndef Q_OS_WASM
+       if (midiRenderFuture.isRunning())
+             midiRenderFuture.waitForFinished();
++#endif
+ 
+       if (playlistChanged) {
+             midi.setScoreChanged();
+@@ -1110,10 +1148,17 @@ void Seq::ensureBufferAsync(int utick)
+       {
+       if (mutex.tryLock()) { // sync with possible collectEvents calls
+ 
++#ifdef Q_OS_WASM
++            if (!allowBackgroundRendering) {
++                  mutex.unlock();
++                  return;
++                  }
++#else
+             if (midiRenderFuture.isRunning() || !allowBackgroundRendering) {
+                   mutex.unlock();
+                   return;
+                   }
++#endif
+ 
+             if (!renderEvents.empty()) {
+                   // TODO: use C++17 map::merge()?
+@@ -1126,9 +1171,13 @@ void Seq::ensureBufferAsync(int utick)
+             if (unrenderedUtick - utick < minUtickBufferSize) {
+                   const MidiRenderer::Chunk chunk = midi.getChunkAt(unrenderedUtick);
+                   if (chunk) {
++#ifdef Q_OS_WASM
++                        renderChunk(chunk, &renderEvents);
++#else
+                         midiRenderFuture = QtConcurrent::run([this, chunk]() {
+                               renderChunk(chunk, &renderEvents);
+                               });
++#endif
+                         }
+                   }
+             mutex.unlock();
+@@ -1209,10 +1258,12 @@ void Seq::seekCommon(int utick)
+ 
+       collectEvents(utick);
+ 
++#ifndef Q_OS_WASM
+       if (cs->playMode() == PlayMode::AUDIO) {
+             ogg_int64_t sp = cs->utick2utime(utick) * MScore::sampleRate;
+             ov_pcm_seek(&vf, sp);
+             }
++#endif
+ 
+       guiPos = events.lower_bound(utick);
+       mscore->setPos(Fraction::fromTicks(cs->repeatList().utick2tick(utick)));
+@@ -1243,6 +1294,10 @@ void Seq::seek(int utick)
+       cs->setPlayPos(Fraction::fromTicks(t));
+       cs->update();
+       guiToSeq(SeqMsg(SeqMsgId::SEEK, utick));
++#ifdef Q_OS_WASM
++      if (_driver)
++            _driver->seekTransport(utick);
++#endif
+       }
+ 
+ //---------------------------------------------------------
+@@ -1349,9 +1404,13 @@ void Seq::stopNotes(int channel, bool realTime)
+             if (cs->midiChannel(channel) != 9)
+                   send(NPlayEvent(ME_PITCHBEND,  channel, 0, 64));
+             }
++#ifdef Q_OS_WASM
++      guiToSeq(SeqMsg(SeqMsgId::ALL_NOTE_OFF, channel));
++#else
+       if (cachedPrefs.useAlsaAudio || cachedPrefs.useJackAudio || cachedPrefs.usePulseAudio || cachedPrefs.usePortAudio) {
+             guiToSeq(SeqMsg(SeqMsgId::ALL_NOTE_OFF, channel));
+             }
++#endif
+       }
+ 
+ //---------------------------------------------------------
+@@ -1516,6 +1575,12 @@ SeqMsgFifo::SeqMsgFifo()
+ 
+ void SeqMsgFifo::enqueue(const SeqMsg& msg)
+       {
++#ifdef Q_OS_WASM
++      if (isFull()) {
++            qDebug("===SeqMsgFifo: overflow");
++            return;
++            }
++#else
+       int i = 0;
+       int n = 50;
+ 
+@@ -1532,6 +1597,7 @@ void SeqMsgFifo::enqueue(const SeqMsg& msg)
+             qDebug("===SeqMsgFifo: overflow");
+             return;
+             }
++#endif
+       messages[widx] = msg;
+       push();
+       }
+diff --git a/mscore/seq.h b/mscore/seq.h
+index 3c39c95b52..047363c43d 100644
+--- a/mscore/seq.h
++++ b/mscore/seq.h
+@@ -140,7 +140,9 @@ class Seq : public QObject, public Sequencer {
+       EventMap renderEvents;              // event list that is rendered in background
+       RangeMap renderEventsStatus;
+       MidiRenderer midi;
++#ifndef Q_OS_WASM
+       QFuture<void> midiRenderFuture;
++#endif
+       bool allowBackgroundRendering = false; // should be set to true only when playing, so no
+                                              // score changes are possible.
+       EventMap countInEvents;             // playlist of any metronome countin clicks
+@@ -255,6 +257,7 @@ class Seq : public QObject, public Sequencer {
+       bool isRunning() const    { return running; }
+       bool isPlaying() const    { return state == Transport::PLAY; }
+       bool isStopped() const    { return state == Transport::STOP; }
++      bool hasPendingAudioWork() { return !toSeq.empty() || !_liveEventQueue.isEmpty() || tickRemain > 0 || tackRemain > 0; }
+ 
+       void processMessages();
+       void process(unsigned framesPerPeriod, float* buffer);

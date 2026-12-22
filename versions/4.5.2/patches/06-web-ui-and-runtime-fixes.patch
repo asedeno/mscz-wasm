@@ -1,0 +1,839 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index 495e0a46fa..5568a6104f 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -233,22 +233,41 @@ endif()
+ # Executable declaration
+ ###########################################
+ 
+-add_executable(MuseScoreStudio
+-    WIN32 MACOSX_BUNDLE
+-    ${APP_RCC_SOURCES}
+-    ${MSCORE_APPEND_SRC}
+-    main.cpp
+-    cmdoptions.h
+-    appfactory.cpp
+-    appfactory.h
+-
+-    internal/commandlineparser.cpp
+-    internal/commandlineparser.h
+-    internal/consoleapp.cpp
+-    internal/consoleapp.h
+-    internal/guiapp.cpp
+-    internal/guiapp.h
+-)
++if (OS_IS_WASM AND MUE_CONFIGURATION_IS_APPWEB)
++    qt_add_executable(MuseScoreStudio
++        WIN32 MACOSX_BUNDLE
++        ${APP_RCC_SOURCES}
++        ${MSCORE_APPEND_SRC}
++        main.cpp
++        cmdoptions.h
++        appfactory.cpp
++        appfactory.h
++
++        internal/commandlineparser.cpp
++        internal/commandlineparser.h
++        internal/consoleapp.cpp
++        internal/consoleapp.h
++        internal/guiapp.cpp
++        internal/guiapp.h
++    )
++else()
++    add_executable(MuseScoreStudio
++        WIN32 MACOSX_BUNDLE
++        ${APP_RCC_SOURCES}
++        ${MSCORE_APPEND_SRC}
++        main.cpp
++        cmdoptions.h
++        appfactory.cpp
++        appfactory.h
++
++        internal/commandlineparser.cpp
++        internal/commandlineparser.h
++        internal/consoleapp.cpp
++        internal/consoleapp.h
++        internal/guiapp.cpp
++        internal/guiapp.h
++    )
++endif()
+ 
+ ###########################################
+ # Setting target properties
+@@ -311,7 +330,10 @@ if (OS_IS_WASM)
+             "SHELL:-s FORCE_FILESYSTEM=1"
+             ${EXPORTED_FUNCTIONS}
+         )
+-        set_target_properties(MuseScoreStudio PROPERTIES QT_WASM_EXTRA_EXPORTED_METHODS "ccall,HEAPU8")
++        set_target_properties(MuseScoreStudio PROPERTIES QT_WASM_EXTRA_EXPORTED_METHODS "ccall,HEAPU8,HEAPF32,FS")
++        if (MUSE_MODULE_AUDIO)
++            target_link_options(MuseScoreStudio PRIVATE -sUSE_OGG=1 -sUSE_VORBIS=1)
++        endif()
+     endif()
+ endif(OS_IS_WASM)
+ 
+diff --git a/src/app/exported_functions.cmake b/src/app/exported_functions.cmake
+index 648643a373..cf46b736c3 100644
+--- a/src/app/exported_functions.cmake
++++ b/src/app/exported_functions.cmake
+@@ -1 +1 @@
+-set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save]")
++set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_reloadSoundFonts]")
+diff --git a/src/app/internal/guiapp.cpp b/src/app/internal/guiapp.cpp
+index 3863e76e50..c7c13076d7 100644
+--- a/src/app/internal/guiapp.cpp
++++ b/src/app/internal/guiapp.cpp
+@@ -152,6 +152,7 @@ void GuiApp::perform()
+     //! NOTE Adjust GS Api
+     //! We can hide this algorithm in GSApiProvider,
+     //! but it is intentionally left here to illustrate what is happening.
++#ifndef Q_OS_WASM
+     {
+         GraphicsApiProvider* gApiProvider = new GraphicsApiProvider(BaseApplication::appVersion());
+ 
+@@ -182,6 +183,7 @@ void GuiApp::perform()
+             });
+         }
+     }
++#endif
+ 
+     QQmlApplicationEngine* engine = ioc()->resolve<muse::ui::IUiEngine>("app")->qmlAppEngine();
+ 
+diff --git a/src/app/webapi_export.cpp b/src/app/webapi_export.cpp
+index 14c715a0d3..7f7f90a8ee 100644
+--- a/src/app/webapi_export.cpp
++++ b/src/app/webapi_export.cpp
+@@ -10,4 +10,10 @@ void load(const void* source, unsigned int len) { WebApi::instance()->load(sourc
+ 
+ EMSCRIPTEN_KEEPALIVE
+ void save() { WebApi::instance()->save(); }
++
++EMSCRIPTEN_KEEPALIVE
++void startAudioProcessing() { WebApi::instance()->startAudioProcessing(); }
++
++EMSCRIPTEN_KEEPALIVE
++void reloadSoundFonts() { WebApi::instance()->reloadSoundFonts(); }
+ }
+diff --git a/src/appshell_web/qml/AppMenuBar.qml b/src/appshell_web/qml/AppMenuBar.qml
+index 299205395d..199527a466 100644
+--- a/src/appshell_web/qml/AppMenuBar.qml
++++ b/src/appshell_web/qml/AppMenuBar.qml
+@@ -28,7 +28,7 @@ import MuseScore.AppShell 1.0
+ ListView {
+     id: root
+ 
+-    height: Math.max(1,contentItem.childrenRect.height)
++    height: Math.max(32, contentItem.childrenRect.height)
+     width: contentWidth
+ 
+     property alias appWindow: appMenuModel.appWindow
+@@ -115,8 +115,9 @@ ListView {
+     delegate: FlatButton {
+         id: radioButtonDelegate
+ 
+-        required property var item
++        required property var itemRole
+         required property int index
++        property var item: itemRole
+         property string menuId: Boolean(item) ? item.id : ""
+         property string title: Boolean(item) ? item.title : ""
+         property string titleWithMnemonicUnderline: Boolean(item) ? item.titleWithMnemonicUnderline : ""
+diff --git a/src/appshell_web/qml/AppWindow.qml b/src/appshell_web/qml/AppWindow.qml
+index d178f45016..6beac87e04 100644
+--- a/src/appshell_web/qml/AppWindow.qml
++++ b/src/appshell_web/qml/AppWindow.qml
+@@ -41,7 +41,7 @@ ApplicationWindow {
+     minimumWidth: 1050
+     minimumHeight: 500
+ 
+-    visible: false
++    visible: true
+ 
+     color: ui.theme.backgroundPrimaryColor
+ 
+@@ -56,8 +56,6 @@ ApplicationWindow {
+         window: root
+     }
+ 
+-    GraphicsTestObject {}
+-
+     ToolTipProvider { }
+ 
+     Shortcuts { }
+diff --git a/src/appshell_web/qml/Main.qml b/src/appshell_web/qml/Main.qml
+index 4e79bca8c4..a98bba7a7c 100644
+--- a/src/appshell_web/qml/Main.qml
++++ b/src/appshell_web/qml/Main.qml
+@@ -27,6 +27,7 @@ import Muse.Ui 1.0
+ import Muse.UiComponents 1.0
+ 
+ import MuseScore.AppShell 1.0
++import MuseScore.Playback 1.0
+ 
+ AppWindow {
+     id: root
+@@ -42,50 +43,34 @@ AppWindow {
+         }
+     }
+ 
+-    AppMenuBar {
+-        id: appMenuBar
+-        anchors.top: parent.top
+-        anchors.left: parent.left
+-        anchors.right: parent.right
+-    }
+-
+     Item {
+-        id: contentItem
+-        anchors.top: appMenuBar.bottom
++        id: topBar
++        anchors.top: parent.top
+         anchors.left: parent.left
+         anchors.right: parent.right
+-        anchors.bottom: parent.bottom
++        height: Math.max(appMenuBar.height, playbackToolBar.height, 36)
+ 
+-        StyledTabBar {
+-            id: bar
++        AppMenuBar {
++            id: appMenuBar
++            appWindow: root
+             anchors.left: parent.left
+-            anchors.right: parent.right
+-            anchors.margins: 16
+-
+-            StyledTabButton {
+-                text: "Notation"
+-            }
+-            StyledTabButton {
+-                text: "Dev"
+-            }
++            anchors.leftMargin: 4
++            anchors.verticalCenter: parent.verticalCenter
+         }
+ 
+-        StackLayout {
+-            anchors.top: bar.bottom
+-            anchors.topMargin: 8
+-            anchors.bottom: parent.bottom
+-            anchors.left: parent.left
++        PlaybackToolBar {
++            id: playbackToolBar
+             anchors.right: parent.right
+-            currentIndex: bar.currentIndex
+-
+-            NotationFrame {
+-
+-            }
+-
+-            DevFrame {
+-
+-            }
+-
++            anchors.rightMargin: 12
++            anchors.verticalCenter: parent.verticalCenter
+         }
+     }
++
++    NotationFrame {
++        id: notationFrame
++        anchors.top: topBar.bottom
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.bottom: parent.bottom
++    }
+ }
+diff --git a/src/appshell_web/view/appmenumodel.cpp b/src/appshell_web/view/appmenumodel.cpp
+index 8e559fe04e..e9f7812dae 100644
+--- a/src/appshell_web/view/appmenumodel.cpp
++++ b/src/appshell_web/view/appmenumodel.cpp
+@@ -211,7 +211,7 @@ MenuItem* AppMenuModel::makeAddMenu()
+         makeSeparator(),
+         makeMenu(TranslatableString("appshell/menu/add", "&Measures"), makeMeasuresItems(), "menu-measures"),
+         makeMenu(TranslatableString("appshell/menu/add", "&Frames"), makeFramesItems(), "menu-frames"),
+-        makeMenu(TranslatableString("appshell/menu/add", "&Text"), makeTextItems(), "menu-notes"),
++        makeMenu(TranslatableString("appshell/menu/add", "&Text"), makeTextItems(), "menu-text"),
+         makeMenu(TranslatableString("appshell/menu/add", "&Lines"), makeLinesItems(), "menu-lines"),
+     };
+ 
+diff --git a/src/framework/stubs/workspace/workspacestubmodule.cpp b/src/framework/stubs/workspace/workspacestubmodule.cpp
+index dff950f94c..2f2476665c 100644
+--- a/src/framework/stubs/workspace/workspacestubmodule.cpp
++++ b/src/framework/stubs/workspace/workspacestubmodule.cpp
+@@ -21,6 +21,8 @@
+  */
+ #include "workspacestubmodule.h"
+ 
++#include <QtGlobal>
++
+ #include "modularity/ioc.h"
+ 
+ #include "workspaceconfigurationstub.h"
+@@ -30,6 +32,11 @@
+ using namespace muse::workspace;
+ using namespace muse::modularity;
+ 
++static void workspace_init_qrc()
++{
++    Q_INIT_RESOURCE(workspace);
++}
++
+ std::string WorkspaceModule::moduleName() const
+ {
+     return "workspace_stub";
+@@ -41,3 +48,8 @@ void WorkspaceModule::registerExports()
+     ioc()->registerExport<IWorkspaceManager>(moduleName(), new WorkspaceManagerStub());
+     ioc()->registerExport<IWorkspacesDataProvider>(moduleName(), new WorkspacesDataProviderStub());
+ }
++
++void WorkspaceModule::registerResources()
++{
++    workspace_init_qrc();
++}
+diff --git a/src/framework/stubs/workspace/workspacestubmodule.h b/src/framework/stubs/workspace/workspacestubmodule.h
+index d10ece7bf0..0c1b4be471 100644
+--- a/src/framework/stubs/workspace/workspacestubmodule.h
++++ b/src/framework/stubs/workspace/workspacestubmodule.h
+@@ -31,6 +31,7 @@ public:
+     std::string moduleName() const override;
+ 
+     void registerExports() override;
++    void registerResources() override;
+ };
+ }
+ 
+diff --git a/src/framework/ui/qml/Muse/Ui/InteractiveProvider.qml b/src/framework/ui/qml/Muse/Ui/InteractiveProvider.qml
+index 64bcb7c7c2..5b17ea9e0a 100644
+--- a/src/framework/ui/qml/Muse/Ui/InteractiveProvider.qml
++++ b/src/framework/ui/qml/Muse/Ui/InteractiveProvider.qml
+@@ -35,12 +35,6 @@ Item {
+ 
+     anchors.fill: parent
+ 
+-    Rectangle {
+-        width: 100
+-        height: 100
+-        color: "#440000"
+-    }
+-
+     function onPageOpened() {
+         root.provider.onOpen(ContainerType.PrimaryPage, {})
+     }
+diff --git a/src/framework/uicomponents/qml/Muse/UiComponents/internal/MenuMetrics.qml b/src/framework/uicomponents/qml/Muse/UiComponents/internal/MenuMetrics.qml
+index 0a0eabdca0..5ea896e4e2 100644
+--- a/src/framework/uicomponents/qml/Muse/UiComponents/internal/MenuMetrics.qml
++++ b/src/framework/uicomponents/qml/Muse/UiComponents/internal/MenuMetrics.qml
+@@ -63,6 +63,7 @@ QtObject {
+ 
+         for (let i = 0; i < model.length; i++) {
+             let item = Boolean(model.get) ? model.get(i).itemRole : model[i]
++            if (!item) continue
+             let hasIcon = (Boolean(item.icon) && item.icon !== IconCode.NONE)
+ 
+             if (item.checkable && hasIcon) {
+@@ -85,7 +86,9 @@ QtObject {
+         let rightWidth = 0
+ 
+         for (let j = 0; j < model.length; j++) {
+-            testItem.modelData = Boolean(model.get) ? model.get(j).itemRole : model[j]
++            let item = Boolean(model.get) ? model.get(j).itemRole : model[j]
++            if (!item) continue
++            testItem.modelData = item
+             leftWidth = Math.max(leftWidth, testItem.calculatedLeftPartWidth())
+             rightWidth = Math.max(rightWidth, testItem.calculatedRightPartWidth())
+         }
+diff --git a/src/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml b/src/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml
+index 6262704ad7..34eef5d7f5 100644
+--- a/src/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml
++++ b/src/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml
+@@ -67,7 +67,7 @@ MenuView {
+         var sepCount = 0
+         for (let i = 0; i < model.length; i++) {
+             let item = Boolean(model.get) ? model.get(i).itemRole : model[i]
+-            if (!Boolean(item.title)) {
++            if (!item || !Boolean(item.title)) {
+                 sepCount++
+             }
+         }
+diff --git a/src/framework/uicomponents/view/abstractmenumodel.cpp b/src/framework/uicomponents/view/abstractmenumodel.cpp
+index d5cde10436..3f39dfd78c 100644
+--- a/src/framework/uicomponents/view/abstractmenumodel.cpp
++++ b/src/framework/uicomponents/view/abstractmenumodel.cpp
+@@ -137,12 +137,36 @@ const MenuItemList& AbstractMenuModel::items() const
+     return m_items;
+ }
+ 
++static bool isSeparatorItem(const MenuItem* item)
++{
++    return item && item->id().isEmpty() && item->action().title.isEmpty() && item->subitems().isEmpty();
++}
++
++static MenuItemList sanitizeMenuItems(const MenuItemList& items)
++{
++    MenuItemList result;
++    result.reserve(items.size());
++    for (MenuItem* item : items) {
++        if (!item) {
++            continue;
++        }
++        if (isSeparatorItem(item) && (result.isEmpty() || isSeparatorItem(result.back()))) {
++            continue;
++        }
++        result.append(item);
++    }
++    while (!result.isEmpty() && isSeparatorItem(result.back())) {
++        result.pop_back();
++    }
++    return result;
++}
++
+ void AbstractMenuModel::setItems(const MenuItemList& items)
+ {
+     TRACEFUNC;
+ 
+     beginResetModel();
+-    m_items = items;
++    m_items = sanitizeMenuItems(items);
+     endResetModel();
+ 
+     emit itemsChanged();
+@@ -195,7 +219,7 @@ MenuItem* AbstractMenuModel::makeMenu(const TranslatableString& title, const Men
+ {
+     MenuItem* item = new MenuItem(this);
+     item->setId(menuId);
+-    item->setSubitems(items);
++    item->setSubitems(sanitizeMenuItems(items));
+ 
+     UiAction action;
+     action.title = title;
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+index 3c138a47e6..d0ba4a1426 100644
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -394,7 +394,9 @@ muse::Ret ProjectActionsController::doOpenCloudProjectOffline(const muse::io::pa
+ 
+ Ret ProjectActionsController::doFinishOpenProject()
+ {
+-    extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_OPENED);
++    if (extensionsProvider()) {
++        extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_OPENED);
++    }
+ 
+     //! Show Tours & MuseSounds update if need
+     auto showToursAndMuseSoundsUpdate = [=](){
+@@ -671,7 +673,9 @@ void ProjectActionsController::newProject()
+     Ret ret = interactive()->open(NEW_SCORE_URI).ret;
+ 
+     if (ret) {
+-        extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_CREATED);
++        if (extensionsProvider()) {
++            extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_CREATED);
++        }
+ 
+         ret = doFinishOpenProject();
+     }
+@@ -956,7 +960,7 @@ bool ProjectActionsController::saveProjectLocally(const muse::io::path_t& filePa
+     }
+ 
+     Ret ret = make_ok();
+-    if (saveMode == SaveMode::Save) {
++    if (saveMode == SaveMode::Save && extensionsProvider()) {
+         ret = extensionsProvider()->performPoint(EXEC_ONPRE_PROJECT_SAVE);
+     }
+ 
+@@ -989,7 +993,7 @@ bool ProjectActionsController::saveProjectLocally(const muse::io::path_t& filePa
+         return false;
+     }
+ 
+-    if (saveMode == SaveMode::Save) {
++    if (saveMode == SaveMode::Save && extensionsProvider()) {
+         ret = extensionsProvider()->performPoint(EXEC_ONPOST_PROJECT_SAVED);
+     }
+ 
+diff --git a/src/project/internal/projectmigrator.cpp b/src/project/internal/projectmigrator.cpp
+index 5bd17c3f06..34aaed338f 100644
+--- a/src/project/internal/projectmigrator.cpp
++++ b/src/project/internal/projectmigrator.cpp
+@@ -95,6 +95,16 @@ Ret ProjectMigrator::migrateEngravingProjectIfNeed(engraving::EngravingProjectPt
+ 
+ Ret ProjectMigrator::askAboutMigration(MigrationOptions& out, const QString& appVersion, MigrationType migrationType)
+ {
++#ifdef Q_OS_WASM
++    UNUSED(appVersion);
++    out.appVersion = mu::engraving::Constants::MSC_VERSION;
++    out.isApplyMigration = true;
++    out.isAskAgain = false;
++    out.isApplyLeland = (migrationType != MigrationType::Ver_3_6);
++    out.isApplyEdwin = (migrationType != MigrationType::Ver_3_6);
++    out.isRemapPercussion = true;
++    return true;
++#else
+     UriQuery query(MIGRATION_DIALOG_URI);
+     query.addParam("appVersion", Val(appVersion));
+     query.addParam("migrationType", Val(migrationType));
+@@ -116,6 +126,7 @@ Ret ProjectMigrator::askAboutMigration(MigrationOptions& out, const QString& app
+     out.isRemapPercussion = vals.value("isRemapPercussion").toBool();
+ 
+     return true;
++#endif
+ }
+ 
+ void ProjectMigrator::resetStyleSettings(mu::engraving::MasterScore* score)
+diff --git a/src/stubs/braille/braillestubmodule.cpp b/src/stubs/braille/braillestubmodule.cpp
+index c67d0e1d68..7177fdbf6e 100644
+--- a/src/stubs/braille/braillestubmodule.cpp
++++ b/src/stubs/braille/braillestubmodule.cpp
+@@ -31,6 +31,11 @@
+ using namespace muse;
+ using namespace mu::braille;
+ 
++static void braille_init_qrc()
++{
++    Q_INIT_RESOURCE(braille);
++}
++
+ std::string BrailleModule::moduleName() const
+ {
+     return "braille";
+@@ -41,6 +46,11 @@ void BrailleModule::registerExports()
+     ioc()->registerExport<IBrailleConfiguration>(moduleName(), new BrailleConfigurationStub());
+ }
+ 
++void BrailleModule::registerResources()
++{
++    braille_init_qrc();
++}
++
+ void BrailleModule::registerUiTypes()
+ {
+     ioc()->resolve<muse::ui::IUiEngine>(moduleName())->addSourceImportPath(braille_QML_IMPORT);
+diff --git a/src/stubs/braille/braillestubmodule.h b/src/stubs/braille/braillestubmodule.h
+index de5f21a910..0b99254ac1 100644
+--- a/src/stubs/braille/braillestubmodule.h
++++ b/src/stubs/braille/braillestubmodule.h
+@@ -30,6 +30,7 @@ class BrailleModule : public muse::modularity::IModuleSetup
+ public:
+     std::string moduleName() const override;
+     void registerExports() override;
++    void registerResources() override;
+     void registerUiTypes() override;
+ };
+ }
+diff --git a/src/webbridge/distr/muapi.js b/src/webbridge/distr/muapi.js
+index 1a5cf527af..e4d24d1318 100644
+--- a/src/webbridge/distr/muapi.js
++++ b/src/webbridge/distr/muapi.js
+@@ -5,6 +5,11 @@ const MuApi = {
+     loadScoreFile: MuImpl.loadScoreFile.bind(MuImpl),
+     loadScoreData: MuImpl.loadScoreData.bind(MuImpl),
+     saveScoreData: MuImpl.saveScoreData.bind(MuImpl),
++
++    // Audio / SoundFont
++    startAudioProcessing: MuImpl.startAudioProcessing.bind(MuImpl),
++    installSoundFont: MuImpl.installSoundFont.bind(MuImpl),
++    reloadSoundFonts: MuImpl.reloadSoundFonts.bind(MuImpl),
+ }
+ 
+ async function createMuApi(config) {
+diff --git a/src/webbridge/distr/muimpl.js b/src/webbridge/distr/muimpl.js
+index bc0879cdd8..60cbbdb338 100644
+--- a/src/webbridge/distr/muimpl.js
++++ b/src/webbridge/distr/muimpl.js
+@@ -20,6 +20,19 @@ function setupInternalCallbacks(Module) {
+     };
+ }
+ 
++function ensureMemfsDir(FS, dir) {
++    const parts = dir.split('/').filter(Boolean);
++    let cur = '';
++    for (const part of parts) {
++        cur += '/' + part;
++        try {
++            FS.mkdir(cur);
++        } catch (e) {
++            // already exists
++        }
++    }
++}
++
+ const MuImpl = {
+     Module: null,
+     _pendingSaveResolve: null,
+@@ -32,6 +45,8 @@ const MuImpl = {
+                 entryFunction: window.MuseScoreStudio_entry,
+                 containerElements: [config.screen],
+             },
++            print: (text) => { console.log('[ms45]', text); },
++            printErr: (text) => { console.warn('[ms45-err]', text); },
+             locateFile: function(path, prefix) {
+                 const v = new URLSearchParams(window.location.search).get('v');
+                 return (prefix || '') + path + (v ? `?v=${encodeURIComponent(v)}` : '');
+@@ -72,6 +87,28 @@ const MuImpl = {
+             this.Module._save();
+         });
+     },
++
++    startAudioProcessing: function() {
++        if (this.Module && typeof this.Module._startAudioProcessing === 'function') {
++            this.Module._startAudioProcessing();
++        }
++    },
++
++    installSoundFont: function(name, data) {
++        if (!this.Module || !this.Module.FS) {
++            throw new Error('Emscripten FS not available');
++        }
++        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
++        ensureMemfsDir(this.Module.FS, '/mu/sound');
++        this.Module.FS.writeFile('/mu/sound/' + name, bytes);
++        this.reloadSoundFonts();
++    },
++
++    reloadSoundFonts: function() {
++        if (this.Module && typeof this.Module._reloadSoundFonts === 'function') {
++            this.Module._reloadSoundFonts();
++        }
++    },
+ };
+ 
+ export default MuImpl;
+diff --git a/src/webbridge/viewer/viewer.html b/src/webbridge/viewer/viewer.html
+index 62516fe732..7119c64a48 100644
+--- a/src/webbridge/viewer/viewer.html
++++ b/src/webbridge/viewer/viewer.html
+@@ -8,6 +8,8 @@
+       html, body { padding: 0; margin: 0; overflow: hidden; height: 100%; background: #1e1e1e; color: #eee; font-family: system-ui, sans-serif; }
+       #spinner { display: flex; justify-content: center; align-items: center; height: 100vh; }
+       #screen { width: 100%; height: 100%; }
++      #testbar { display: none; position: fixed; bottom: 8px; right: 8px; z-index: 99999; background: rgba(20,20,24,0.92); color: #eee; border: 1px solid #555; border-radius: 6px; padding: 6px 10px; font: 12px/1.4 monospace; gap: 6px; align-items: center; }
++      #testbar button { background: #3b82f6; color: #fff; border: 0; border-radius: 4px; padding: 3px 8px; cursor: pointer; font: inherit; }
+     </style>
+   </head>
+   <body>
+@@ -19,7 +21,14 @@
+       </div>
+     </figure>
+     <div id="screen"></div>
++    <div id="testbar">
++      <button id="tb-load" type="button">Load Score</button>
++      <button id="tb-save" type="button">Save MSCZ</button>
++      <button id="tb-audio" type="button">Unlock Audio</button>
++      <span id="tb-status">init</span>
++    </div>
+ 
++    <script src="MuseScoreStudio.js"></script>
+     <script type="module">
+       import createMuApi from "./distr/muapi.js";
+ 
+@@ -34,29 +43,40 @@
+         ui.style.display = 'block';
+       };
+ 
++      const testbar = document.querySelector('#testbar');
++      const tbStatus = document.querySelector('#tb-status');
++      let lastSaveInfo = 'none';
++      const updateTestbar = () => {
++        if (params.get('testbar') !== '1') return;
++        const a = window.__ms45AudioStats || {};
++        tbStatus.textContent = `ready=${!!window.__ms45Ready} sf=${!!window.__ms45SoundFontLoaded} save=${lastSaveInfo} audio=${a.state || 'none'}:${a.chunks || 0}/${a.nonSilentChunks || 0}/rms=${(a.peakRms || 0).toFixed(4)}/sr=${a.sampleRate || 0}`;
++      };
++      if (params.get('testbar') === '1') {
++        testbar.style.display = 'flex';
++        setInterval(updateTestbar, 500);
++      }
++
++      // Prefetch MS Basic.sf3 in parallel with WebAssembly compilation
++      const sfUrl = cfg.soundFontUrl !== undefined ? cfg.soundFontUrl : './sound/MS%20Basic.sf3';
++      const sfPromise = sfUrl
++        ? fetch(sfUrl)
++            .then(r => (r.ok ? r.arrayBuffer() : null))
++            .then(buf => (buf ? new Uint8Array(buf) : null))
++            .catch(() => null)
++        : Promise.resolve(null);
++
+       try {
+         showUi(spinner);
+         status.textContent = 'Loading MuseScore Studio 4.5.2…';
+ 
++        let onLoadedResolve;
++        const onLoadedDone = new Promise(r => { onLoadedResolve = r; });
++
+         window.muapi = await createMuApi({
+           screen,
+-          onLoaded: async () => {
++          onLoaded: () => {
+             showUi(screen);
+-            const scoreUrl = cfg.scoreUrl || params.get('score');
+-            if (scoreUrl) {
+-              try {
+-                const resp = await fetch(scoreUrl);
+-                if (resp.ok) {
+-                  const buf = await resp.arrayBuffer();
+-                  window.muapi.loadScoreData(new Uint8Array(buf));
+-                }
+-              } catch (e) {
+-                console.error('Failed to fetch initial scoreUrl:', e);
+-              }
+-            }
+-            if (window.parent && window.parent !== window) {
+-              window.parent.postMessage({ type: 'ms45:ready', version: '4.5.2' }, '*');
+-            }
++            onLoadedResolve();
+           },
+           onExit: (exitData) => {
+             status.textContent = 'Application exit'
+@@ -66,6 +86,9 @@
+           },
+           onProjectSaved: (data) => {
+             window.lastSavedMscz = data;
++            const isZip = data.length >= 4 && data[0] === 0x50 && data[1] === 0x4b && data[2] === 0x03 && data[3] === 0x04;
++            lastSaveInfo = `${data.length}B(zip=${isZip})`;
++            updateTestbar();
+             if (typeof cfg.onProjectSaved === 'function') {
+               cfg.onProjectSaved(data);
+             }
+@@ -76,6 +99,68 @@
+           },
+         });
+ 
++        await onLoadedDone;
++
++        // Unlock WebAudio on first user interaction
++        const unlockAudio = () => {
++          window.muapi.startAudioProcessing();
++          updateTestbar();
++        };
++        document.addEventListener('pointerdown', unlockAudio, { capture: true });
++        document.addEventListener('keydown', unlockAudio, { capture: true });
++
++        // Install prefetched SoundFont into MEMFS before opening initial score
++        const sfBytes = await sfPromise;
++        if (sfBytes && sfBytes.length > 0) {
++          window.muapi.installSoundFont('MS Basic.sf3', sfBytes);
++          window.__ms45SoundFontLoaded = true;
++        }
++
++        const scoreUrl = cfg.scoreUrl || params.get('score');
++        if (scoreUrl) {
++          try {
++            const resp = await fetch(scoreUrl);
++            if (resp.ok) {
++              const buf = await resp.arrayBuffer();
++              window.muapi.loadScoreData(new Uint8Array(buf));
++            }
++          } catch (e) {
++            console.error('Failed to fetch initial scoreUrl:', e);
++          }
++        }
++
++        window.__ms45Ready = true;
++        updateTestbar();
++
++        document.querySelector('#tb-load')?.addEventListener('click', async () => {
++          const url = params.get('testscore') || './test.mscz';
++          const resp = await fetch(url);
++          if (resp.ok) {
++            const buf = await resp.arrayBuffer();
++            window.muapi.loadScoreData(new Uint8Array(buf));
++          }
++        });
++        document.querySelector('#tb-save')?.addEventListener('click', async () => {
++          lastSaveInfo = 'saving...';
++          updateTestbar();
++          try {
++            const bytes = await window.muapi.saveScoreData(15000);
++            const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
++            lastSaveInfo = `${bytes.length}B(zip=${isZip})`;
++          } catch (err) {
++            lastSaveInfo = `err:${err.message}`;
++          }
++          updateTestbar();
++        });
++        document.querySelector('#tb-audio')?.addEventListener('click', () => {
++          window.muapi.startAudioProcessing();
++          updateTestbar();
++        });
++
++        if (window.parent && window.parent !== window) {
++          window.parent.postMessage({ type: 'ms45:ready', version: '4.5.2' }, '*');
++        }
++
+         window.addEventListener('message', async (ev) => {
+           const msg = ev.data;
+           if (!msg || typeof msg !== 'object') return;
+@@ -96,6 +181,5 @@
+         status.textContent = 'Failed to load: ' + String(e);
+       }
+     </script>
+-    <script src="MuseScoreStudio.js"></script>
+   </body>
+ </html>
+diff --git a/src/webbridge/webapi.cpp b/src/webbridge/webapi.cpp
+index 3e23e040aa..d75f7ee252 100644
+--- a/src/webbridge/webapi.cpp
++++ b/src/webbridge/webapi.cpp
+@@ -10,6 +10,10 @@
+ #include <QUrl>
+ 
+ #include "global/io/file.h"
++#include "muse_framework_config.h"
++#ifdef MUSE_MODULE_AUDIO
++#include "audio/internal/platform/web/webaudiodriver.h"
++#endif
+ #include "log.h"
+ 
+ using namespace muse;
+@@ -140,6 +144,23 @@ void WebApi::openFileDialog()
+ #endif
+ }
+ 
++void WebApi::startAudioProcessing()
++{
++#if defined(Q_OS_WASM) && defined(MUSE_MODULE_AUDIO)
++    muse::audio::WebAudioDriver::startFromUserGesture();
++#endif
++}
++
++void WebApi::reloadSoundFonts()
++{
++#if defined(Q_OS_WASM) && defined(MUSE_MODULE_AUDIO)
++    QDir().mkpath("/mu/sound");
++    if (audioConfiguration()) {
++        audioConfiguration()->setUserSoundFontDirectories({ "/mu/sound" });
++    }
++#endif
++}
++
+ void WebApi::onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode)
+ {
+     IF_ASSERT_FAILED(io::File::exists(path)) {
+diff --git a/src/webbridge/webapi.h b/src/webbridge/webapi.h
+index a3d4fac26f..8f97bc14d5 100644
+--- a/src/webbridge/webapi.h
++++ b/src/webbridge/webapi.h
+@@ -6,6 +6,7 @@
+ #include "global/iinteractive.h"
+ #include "actions/iactionsdispatcher.h"
+ #include "context/iglobalcontext.h"
++#include "audio/iaudioconfiguration.h"
+ 
+ namespace mu::webbridge {
+ class WebApi : public muse::async::Asyncable
+@@ -13,6 +14,7 @@ class WebApi : public muse::async::Asyncable
+     inline static muse::GlobalInject<muse::IInteractive> interactive;
+     inline static muse::GlobalInject<muse::actions::IActionsDispatcher> dispatcher;
+     inline static muse::GlobalInject<mu::context::IGlobalContext> globalContext;
++    inline static muse::GlobalInject<muse::audio::IAudioConfiguration> audioConfiguration;
+ 
+ public:
+     WebApi() = default;
+@@ -25,6 +27,8 @@ public:
+     void load(const void* source, unsigned int len);
+     void save();
+     void openFileDialog();
++    void startAudioProcessing();
++    void reloadSoundFonts();
+ 
+ private:
+     void onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode mode);

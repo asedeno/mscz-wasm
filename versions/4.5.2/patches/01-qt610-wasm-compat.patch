@@ -1,0 +1,714 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/buildscripts/cmake/DeclareModuleSetup.cmake b/buildscripts/cmake/DeclareModuleSetup.cmake
+index 8559101356..3c5df423ce 100644
+--- a/buildscripts/cmake/DeclareModuleSetup.cmake
++++ b/buildscripts/cmake/DeclareModuleSetup.cmake
+@@ -107,11 +107,7 @@ macro(setup_module)
+     add_qml_import_path(MODULE_QML_IMPORT)
+     add_qml_import_path(MODULE_QMLAPI_IMPORT)
+ 
+-    if (CC_IS_EMSCRIPTEN)
+-        add_library(${MODULE} OBJECT)
+-    else()
+-        add_library(${MODULE}) # STATIC/SHARED set global in the SetupBuildEnvironment.cmake
+-    endif()
++    add_library(${MODULE}) # STATIC/SHARED set global in the SetupBuildEnvironment.cmake
+ 
+     if (MODULE_ALIAS)
+         add_library(${MODULE_ALIAS} ALIAS ${MODULE})
+diff --git a/buildscripts/cmake/GetCompilerInfo.cmake b/buildscripts/cmake/GetCompilerInfo.cmake
+index 864a707b91..e70f154cc6 100644
+--- a/buildscripts/cmake/GetCompilerInfo.cmake
++++ b/buildscripts/cmake/GetCompilerInfo.cmake
+@@ -29,6 +29,7 @@ include(GetPlatformInfo)
+ 
+ if (OS_IS_WASM)
+ 
++    set(CC_IS_EMCC 1)
+     set(CC_IS_EMSCRIPTEN 1)
+ 
+ elseif (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+diff --git a/buildscripts/cmake/GetPlatformInfo.cmake b/buildscripts/cmake/GetPlatformInfo.cmake
+index cd2ab51ac5..83ef92dc1a 100644
+--- a/buildscripts/cmake/GetPlatformInfo.cmake
++++ b/buildscripts/cmake/GetPlatformInfo.cmake
+@@ -36,6 +36,12 @@ else()
+     message(FATAL_ERROR "Unsupported platform: ${CMAKE_HOST_SYSTEM_NAME}")
+ endif()
+ 
++if (OS_IS_WASM)
++    set(ARCH_IS_WASM 1)
++    set(PLATFORM_DETECTED 1)
++    return()
++endif()
++
+ # architecture detection
+ # based on QT5 processor detection code
+ # qtbase/blobs/master/src/corelib/global/qprocessordetection.h
+diff --git a/buildscripts/cmake/SetupBuildEnvironment.cmake b/buildscripts/cmake/SetupBuildEnvironment.cmake
+index b34e48f4b9..f596a407e1 100644
+--- a/buildscripts/cmake/SetupBuildEnvironment.cmake
++++ b/buildscripts/cmake/SetupBuildEnvironment.cmake
+@@ -94,24 +94,18 @@ if(CC_IS_MINGW)
+ endif()
+ 
+ # Wasm-specific
+-if(CC_IS_EMSCRIPTEN)
+-    set(EMCC_CMAKE_TOOLCHAIN "" CACHE FILEPATH "Path to EMCC CMake Emscripten.cmake")
+-    set(EMCC_INCLUDE_PATH "." CACHE PATH "Path to EMCC include dir")
+-    set(EMCC_COMPILE_FLAGS "--bind -o .html --preload-file ../../files")
+-
++if(OS_IS_WASM)
+     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/public_html)
+-    set(CMAKE_EXECUTABLE_SUFFIX ".html")
++
++    set(EMCC_COMPILE_FLAGS "-s USE_ZLIB=1 -O2")
+     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${EMCC_COMPILE_FLAGS}")
+-    set(CMAKE_TOOLCHAIN_FILE ${EMCC_CMAKE_TOOLCHAIN})
+-    set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+-
+-    # for QtCreator
+-    include_directories(AFTER
+-        ${EMCC_INCLUDE_PATH}
+-        ${EMCC_INCLUDE_PATH}/libcxx
+-        ${EMCC_INCLUDE_PATH}/libc
+-    )
+-endif(CC_IS_EMSCRIPTEN)
++
++    if (BUILD_IS_DEBUG)
++        set(EMCC_LINKER_FLAGS -O0)
++    else()
++        set(EMCC_LINKER_FLAGS -Os)
++    endif()
++endif(OS_IS_WASM)
+ 
+ # Warnings
+ include(SetupCompileWarnings)
+diff --git a/buildscripts/cmake/SetupQt6.cmake b/buildscripts/cmake/SetupQt6.cmake
+index ba2b58d2bb..8dfc37cfb9 100644
+--- a/buildscripts/cmake/SetupQt6.cmake
++++ b/buildscripts/cmake/SetupQt6.cmake
+@@ -1,98 +1,82 @@
++# SPDX-License-Identifier: GPL-3.0-only
++# MuseScore-Studio-CLA-applies
+ 
+-include(GetUtilsFunctions) # library of CMake functions ("fn__" namespace)
+-
+-# Print Qt version or fail the build if Qt (qmake) is not in PATH.
+-fn__require_program(QMAKE Qt --version "https://musescore.org/en/handbook/developers-handbook/compilation" qmake6 qmake)
+-
+-set(CMAKE_AUTOUIC ON)
+-set(CMAKE_AUTOMOC ON)
+-set(CMAKE_AUTORCC ON)
++if (OS_IS_WASM)
++    set(QT_IS_STATIC ON)
++endif()
+ 
+-set(_components
++set(qt_components
+     Core
+     Gui
+     Widgets
+     Network
+-    NetworkAuth
+     Qml
+     Quick
+     QuickControls2
+-    QuickTemplates2
+     QuickWidgets
+     Xml
+     Svg
+-    PrintSupport
+-    OpenGL
+-    LinguistTools
+-
+     Core5Compat
+ )
+ 
++set(QT_LIBRARIES
++    Qt::Core
++    Qt::Gui
++    Qt::Widgets
++    Qt::Network
++    Qt::Qml
++    Qt::Quick
++    Qt::QuickControls2
++    Qt::QuickWidgets
++    Qt::Xml
++    Qt::Svg
++    Qt::Core5Compat
++)
++
++if (OS_IS_WASM AND NOT MUE_CONFIGURATION_IS_WASMCLI)
++    list(APPEND qt_components ShaderTools)
++endif()
++
+ if (NOT OS_IS_WASM)
+-    set(_components
+-        ${_components}
+-        Concurrent
+-    )
++    list(APPEND qt_components NetworkAuth PrintSupport OpenGL Concurrent LinguistTools)
++    list(APPEND QT_LIBRARIES Qt::NetworkAuth Qt::PrintSupport Qt::OpenGL Qt::Concurrent)
+ endif()
+ 
+ if (OS_IS_LIN)
+-    set(_components
+-        ${_components}
+-        DBus
+-    )
++    list(APPEND qt_components DBus)
++    list(APPEND QT_LIBRARIES Qt::DBus)
+ endif()
+ 
+-if (QT_ADD_STATEMACHINE)
+-    set(_components ${_components}
+-        # Note: only used in ExampleView class.
+-        # When that class is removed, don't forget to remove this dependency.
+-        StateMachine
+-    )
++if (QT_ADD_STATEMACHINE AND NOT OS_IS_WASM)
++    list(APPEND qt_components StateMachine)
++    list(APPEND QT_LIBRARIES Qt::StateMachine)
+ endif()
+ 
+ if (QT_ADD_WEBSOCKET)
+-    set(_components ${_components}
+-        WebSockets
+-    )
++    list(APPEND qt_components WebSockets)
++    list(APPEND QT_LIBRARIES Qt::WebSockets)
+ endif()
+ 
+-foreach(_component ${_components})
+-    find_package(Qt6${_component} REQUIRED)
+-    list(APPEND QT_LIBRARIES ${Qt6${_component}_LIBRARIES})
+-    list(APPEND QT_INCLUDES ${Qt6${_component}_INCLUDE_DIRS})
+-    add_definitions(${Qt6${_component}_DEFINITIONS})
+-endforeach()
++if (OS_IS_WASM)
++    set(QT_WASM_EXTRA_EXPORTED_METHODS ccall,HEAPU8)
++endif()
+ 
+-include_directories(${QT_INCLUDES})
++find_package(Qt6 6.2 REQUIRED COMPONENTS ${qt_components})
+ 
+-find_program(QT_QMAKE_EXECUTABLE qmake)
+-set(_qmake_vars
+-    QT_INSTALL_ARCHDATA
+-    QT_INSTALL_BINS
+-    QT_INSTALL_CONFIGURATION
+-    QT_INSTALL_DATA
+-    QT_INSTALL_DOCS
+-    QT_INSTALL_EXAMPLES
+-    QT_INSTALL_HEADERS
+-    QT_INSTALL_IMPORTS
+-    QT_INSTALL_LIBEXECS
+-    QT_INSTALL_LIBS
+-    QT_INSTALL_PLUGINS
+-    QT_INSTALL_PREFIX
+-    QT_INSTALL_QML
+-    QT_INSTALL_TESTS
+-    QT_INSTALL_TRANSLATIONS
+-)
+-foreach(_var ${_qmake_vars})
+-    execute_process(COMMAND ${QT_QMAKE_EXECUTABLE} "-query" ${_var}
+-        RESULT_VARIABLE _return_val
+-        OUTPUT_VARIABLE _out
+-        OUTPUT_STRIP_TRAILING_WHITESPACE
+-    )
++message(STATUS "Qt version: ${Qt6_VERSION}")
+ 
+-    if(_return_val EQUAL 0)
+-        set(${_var} "${_out}")
+-    endif(_return_val EQUAL 0)
+-endforeach(_var)
++if (${Qt6_VERSION} VERSION_GREATER_EQUAL "6.8.0")
++    qt_standard_project_setup(REQUIRES 6.8 SUPPORTS_UP_TO 6.10)
++elseif (${Qt6_VERSION} VERSION_GREATER_EQUAL "6.3.0")
++    qt_standard_project_setup(REQUIRES 6.3 SUPPORTS_UP_TO 6.9)
++else()
++    set(CMAKE_AUTOUIC ON)
++    set(CMAKE_AUTOMOC ON)
++    set(CMAKE_AUTORCC ON)
++endif()
+ 
+-#add_definitions(-DQT_DISABLE_DEPRECATED_BEFORE=0)
++if (QT_IS_STATIC AND NOT MUE_CONFIGURATION_IS_WASMCLI)
++    qt_add_library(all_qml_plugins STATIC)
++    qt_import_qml_plugins(all_qml_plugins)
++    list(APPEND QT_LIBRARIES all_qml_plugins)
++endif()
+diff --git a/src/engraving/api/v1/util.cpp b/src/engraving/api/v1/util.cpp
+index d10ed9045c..23b6df7da9 100644
+--- a/src/engraving/api/v1/util.cpp
++++ b/src/engraving/api/v1/util.cpp
+@@ -140,16 +140,25 @@ int FileIO::modifiedTime()
+ 
+ void MsProcess::start(const QString& command)
+ {
++#ifdef Q_OS_WASM
++    Q_UNUSED(command);
++#else
+     QT_WARNING_PUSH;
+     QT_WARNING_DISABLE_DEPRECATED;
+     DEPRECATED_USE("startWithArgs(program, [arg1, arg2, ...])");
+     QProcess::start(command);
+     QT_WARNING_POP;
++#endif
+ }
+ 
+ void MsProcess::startWithArgs(const QString& program, const QStringList& args)
+ {
++#ifdef Q_OS_WASM
++    Q_UNUSED(program);
++    Q_UNUSED(args);
++#else
+     QProcess::start(program, args, ReadWrite);
++#endif
+ }
+ 
+ //---------------------------------------------------------
+diff --git a/src/engraving/api/v1/util.h b/src/engraving/api/v1/util.h
+index 0586020d32..fb03e0d9f5 100644
+--- a/src/engraving/api/v1/util.h
++++ b/src/engraving/api/v1/util.h
+@@ -24,7 +24,9 @@
+ #define __PLUGIN_API_UTIL_H__
+ 
+ #include <QDir>
++#ifndef Q_OS_WASM
+ #include <QProcess>
++#endif
+ #include <QNetworkAccessManager>
+ 
+ #include "uicomponents/view/quickpaintedview.h"
+@@ -127,6 +129,22 @@ private:
+ ///   plugin to be platform dependant. \since MuseScore 3.2
+ //---------------------------------------------------------
+ 
++#ifdef Q_OS_WASM
++class MsProcess : public QObject
++{
++    Q_OBJECT
++
++public:
++    MsProcess(QObject* parent = 0)
++        : QObject(parent) {}
++
++public slots:
++    Q_INVOKABLE void start(const QString& command);
++    Q_INVOKABLE void startWithArgs(const QString& program, const QStringList& args);
++    Q_INVOKABLE bool waitForFinished(int msecs = 30000) { Q_UNUSED(msecs); return false; }
++    Q_INVOKABLE QByteArray readAllStandardOutput() { return QByteArray(); }
++};
++#else
+ class MsProcess : public QProcess
+ {
+     Q_OBJECT
+@@ -154,6 +172,7 @@ public slots:
+     //@ --
+     Q_INVOKABLE QByteArray readAllStandardOutput() { return QProcess::readAllStandardOutput(); }
+ };
++#endif
+ 
+ //---------------------------------------------------------
+ //   @@ ScoreView
+diff --git a/src/framework/CMakeLists.txt b/src/framework/CMakeLists.txt
+index cef41f2f26..6bf76eb676 100644
+--- a/src/framework/CMakeLists.txt
++++ b/src/framework/CMakeLists.txt
+@@ -70,7 +70,9 @@ endif()
+ if (MUSE_MODULE_UI)
+     add_subdirectory(ui)
+     add_subdirectory(uicomponents)
+-    add_subdirectory(dockwindow)
++    if (MUSE_MODULE_DOCKWINDOW)
++        add_subdirectory(dockwindow)
++    endif()
+ endif()
+ 
+ if (MUSE_MODULE_NETWORK)
+diff --git a/src/framework/cmake/MuseDeclareOptions.cmake b/src/framework/cmake/MuseDeclareOptions.cmake
+index 5c3b4a2221..1ae8847f8a 100644
+--- a/src/framework/cmake/MuseDeclareOptions.cmake
++++ b/src/framework/cmake/MuseDeclareOptions.cmake
+@@ -21,6 +21,7 @@ declare_muse_module_opt(CLOUD ON)
+ option(MUSE_MODULE_CLOUD_MUSESCORECOM "Enable MuseScore.com account" ON)
+ 
+ declare_muse_module_opt(DIAGNOSTICS ON)
++declare_muse_module_opt(DOCKWINDOW ON)
+ option(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT "Enable crashpad client" OFF) # enable on CI
+ option(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_HANDLER_PATH "Path to custom crashpad_handler executable (optional)" "")
+ set(MUSE_MODULE_DIAGNOSTICS_CRASHREPORT_URL "" CACHE STRING "URL where to send crash reports")
+diff --git a/src/framework/cmake/MuseModules.cmake b/src/framework/cmake/MuseModules.cmake
+index 2654aa0fb3..e0dda15e36 100644
+--- a/src/framework/cmake/MuseModules.cmake
++++ b/src/framework/cmake/MuseModules.cmake
+@@ -7,6 +7,7 @@ set(MUSE_FRAMEWORK_MODULES
+     AUTOBOT
+     CLOUD
+     DIAGNOSTICS
++    DOCKWINDOW
+     DRAW
+     EXTENSIONS
+     GLOBAL
+diff --git a/src/framework/cmake/muse_framework_config.h.in b/src/framework/cmake/muse_framework_config.h.in
+index a3e7da9d9e..14129652b2 100644
+--- a/src/framework/cmake/muse_framework_config.h.in
++++ b/src/framework/cmake/muse_framework_config.h.in
+@@ -60,6 +60,8 @@
+ #cmakedefine MUSE_MODULE_DIAGNOSTICS_API 1
+ #cmakedefine MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT 1
+ 
++#cmakedefine MUSE_MODULE_DOCKWINDOW 1
++
+ #cmakedefine MUSE_MODULE_DRAW 1
+ #cmakedefine MUSE_MODULE_DRAW_TESTS 1
+ #cmakedefine MUSE_MODULE_DRAW_API 1
+diff --git a/src/framework/draw/cmake/SetupHarfBuzz.cmake b/src/framework/draw/cmake/SetupHarfBuzz.cmake
+index bfaedbf1e5..791c1adeb8 100644
+--- a/src/framework/draw/cmake/SetupHarfBuzz.cmake
++++ b/src/framework/draw/cmake/SetupHarfBuzz.cmake
+@@ -37,7 +37,7 @@ endif()
+ # If not MUE_COMPILE_USE_SYSTEM_HARFBUZZ, or if it was not found,
+ # download and build harfbuzz
+ 
+-set(REMOTE_ROOT_URL https://raw.githubusercontent.com/musescore/muse_deps/main)
++set(REMOTE_ROOT_URL https://raw.githubusercontent.com/musescore/muse_deps/legacy)
+ set(remote_url ${REMOTE_ROOT_URL}/harfbuzz/7.1.0)
+ set(local_path ${PROJECT_BINARY_DIR}/_deps/harfbuzz)
+ if (NOT EXISTS ${local_path}/harfbuzz.cmake)
+diff --git a/src/framework/global/concurrency/concurrent.h b/src/framework/global/concurrency/concurrent.h
+index bf438d1afa..5c5c3680b1 100644
+--- a/src/framework/global/concurrency/concurrent.h
++++ b/src/framework/global/concurrency/concurrent.h
+@@ -23,7 +23,7 @@
+ #ifndef MUSE_GLOBAL_CONCURRENT_H
+ #define MUSE_GLOBAL_CONCURRENT_H
+ 
+-#ifndef NO_QT_SUPPORT
++#if !defined(NO_QT_SUPPORT) && !defined(Q_OS_WASM)
+ #include <QtConcurrent>
+ #endif
+ 
+@@ -37,45 +37,73 @@ public:
+     template<typename Functor>
+     static void run(Functor functor)
+     {
++#ifdef Q_OS_WASM
++        functor();
++#else
+         UNUSED(QtConcurrent::run(functor));
++#endif
+     }
+ 
+     // not const object, not const fn
+     template<typename Class>
+     static void run(Class* object, void (Class::* fn)())
+     {
++#ifdef Q_OS_WASM
++        (object->*fn)();
++#else
+         UNUSED(QtConcurrent::run(fn, object));
++#endif
+     }
+ 
+     template<typename Class, typename Param1, typename Arg1>
+     static void run(Class* object, void (Class::* fn)(Param1), const Arg1& arg1)
+     {
++#ifdef Q_OS_WASM
++        (object->*fn)(arg1);
++#else
+         UNUSED(QtConcurrent::run(object, fn, arg1));
++#endif
+     }
+ 
+     template<typename Class, typename Param1, typename Arg1, typename Param2, typename Arg2>
+     static void run(Class* object, void (Class::* fn)(Param1, Param2), const Arg1& arg1, const Arg2& arg2)
+     {
++#ifdef Q_OS_WASM
++        (object->*fn)(arg1, arg2);
++#else
+         UNUSED(QtConcurrent::run(fn, object, arg1, arg2));
++#endif
+     }
+ 
+     // not const object, const fn
+     template<typename Class>
+     static void run(Class* object, void (Class::* fn)() const)
+     {
++#ifdef Q_OS_WASM
++        (object->*fn)();
++#else
+         UNUSED(QtConcurrent::run(fn, object));
++#endif
+     }
+ 
+     template<typename Class, typename Param1, typename Arg1>
+     static void run(Class* object, void (Class::* fn)(Param1) const, const Arg1& arg1)
+     {
++#ifdef Q_OS_WASM
++        (object->*fn)(arg1);
++#else
+         UNUSED(QtConcurrent::run(object, fn, arg1));
++#endif
+     }
+ 
+     template<typename Class, typename Param1, typename Arg1, typename Param2, typename Arg2>
+     static void run(Class* object, void (Class::* fn)(Param1, Param2) const, const Arg1& arg1, const Arg2& arg2)
+     {
++#ifdef Q_OS_WASM
++        (object->*fn)(arg1, arg2);
++#else
+         UNUSED(QtConcurrent::run(fn, object, arg1, arg2));
++#endif
+     }
+ };
+ }
+diff --git a/src/framework/global/globalmodule.cpp b/src/framework/global/globalmodule.cpp
+index 2ddc6dda61..e7d9fe106d 100644
+--- a/src/framework/global/globalmodule.cpp
++++ b/src/framework/global/globalmodule.cpp
+@@ -145,6 +145,7 @@ void GlobalModule::onPreInit(const IApplication::RunMode& mode)
+         logger->addDest(new ConsoleLogDest(LogLayout("${time} | ${type|5} | ${thread|15} | ${tag|15} | ${message}")));
+     }
+ 
++#ifndef Q_OS_WASM
+     io::path_t logPath = m_configuration->userAppDataPath() + "/logs";
+     fileSystem()->makePath(logPath);
+ 
+@@ -174,6 +175,9 @@ void GlobalModule::onPreInit(const IApplication::RunMode& mode)
+                                            LogLayout("${datetime} | ${type|5} | ${thread|15} | ${tag|15} | ${message}"));
+ 
+     logger->addDest(logFile);
++#else
++    io::path_t logFilePath;
++#endif
+ 
+     if (m_loggerLevel) {
+         logger->setLevel(m_loggerLevel.value());
+diff --git a/src/framework/global/internal/baseapplication.cpp b/src/framework/global/internal/baseapplication.cpp
+index 9ca4a9158d..5ee50d26da 100644
+--- a/src/framework/global/internal/baseapplication.cpp
++++ b/src/framework/global/internal/baseapplication.cpp
+@@ -23,8 +23,10 @@
+ 
+ #ifndef NO_QT_SUPPORT
+ #include <QApplication>
++#ifndef Q_OS_WASM
+ #include <QProcess>
+ #endif
++#endif
+ 
+ #include "types/version.h"
+ 
+@@ -156,7 +158,7 @@ Qt::KeyboardModifiers BaseApplication::keyboardModifiers() const
+ 
+ void BaseApplication::restart()
+ {
+-#ifndef NO_QT_SUPPORT
++#if !defined(NO_QT_SUPPORT) && !defined(Q_OS_WASM)
+     QString program = qApp->arguments()[0];
+ 
+     // NOTE: remove the first argument - the program name
+diff --git a/src/framework/global/internal/globalconfiguration.cpp b/src/framework/global/internal/globalconfiguration.cpp
+index 21b32009d8..05b4ca4439 100644
+--- a/src/framework/global/internal/globalconfiguration.cpp
++++ b/src/framework/global/internal/globalconfiguration.cpp
+@@ -75,7 +75,7 @@ QString GlobalConfiguration::resolveAppDataPath() const
+     QDir dir(QCoreApplication::applicationDirPath() + QString("/../Resources"));
+     return dir.absolutePath() + "/";
+ #elif defined(Q_OS_WASM)
+-    return "/files/share";
++    return ":/files/share/";
+ #else
+     // Try relative path (needed for portable AppImage and non-standard installations)
+     QDir dir(QCoreApplication::applicationDirPath() + QString("/../share/" MUSE_APP_INSTALL_NAME));
+diff --git a/src/framework/global/internal/process.cpp b/src/framework/global/internal/process.cpp
+index 4b2f97c181..d7ae592985 100644
+--- a/src/framework/global/internal/process.cpp
++++ b/src/framework/global/internal/process.cpp
+@@ -21,7 +21,9 @@
+  */
+ #include "process.h"
+ 
++#ifndef Q_OS_WASM
+ #include <QProcess>
++#endif
+ 
+ using namespace muse;
+ 
+@@ -36,12 +38,24 @@ static QStringList toQList(const std::vector<std::string>& args)
+ 
+ int Process::execute(const std::string& program, const std::vector<std::string>& args)
+ {
++#ifdef Q_OS_WASM
++    (void)program;
++    (void)args;
++    return -1;
++#else
+     int ret = QProcess::execute(QString::fromStdString(program), toQList(args));
+     return ret;
++#endif
+ }
+ 
+ bool Process::startDetached(const std::string& program, const std::vector<std::string>& args)
+ {
++#ifdef Q_OS_WASM
++    (void)program;
++    (void)args;
++    return false;
++#else
+     bool ok = QProcess::startDetached(QString::fromStdString(program), toQList(args));
+     return ok;
++#endif
+ }
+diff --git a/src/framework/stubs/tours/toursservicestub.h b/src/framework/stubs/tours/toursservicestub.h
+index a180b1c053..84f9db3c95 100644
+--- a/src/framework/stubs/tours/toursservicestub.h
++++ b/src/framework/stubs/tours/toursservicestub.h
+@@ -28,6 +28,7 @@ namespace muse::tours {
+ class ToursServiceStub : public IToursService
+ {
+ public:
++    void registerTour(const String&, const Tour&) override {}
+     void onEvent(const String& eventCode) override;
+ };
+ }
+diff --git a/src/framework/ui/graphicsapiprovider.cpp b/src/framework/ui/graphicsapiprovider.cpp
+index 32f47b55f4..207216bc34 100644
+--- a/src/framework/ui/graphicsapiprovider.cpp
++++ b/src/framework/ui/graphicsapiprovider.cpp
+@@ -63,6 +63,13 @@ static const std::vector<GraphicsApi > ALLOWED_APIS = {
+ };
+ #endif
+ 
++#ifdef Q_OS_WASM
++static const std::vector<GraphicsApi > ALLOWED_APIS = {
++    GraphicsApi::OpenGL,
++    GraphicsApi::Software
++};
++#endif
++
+ static const std::vector<std::string> BAD_MESSAGES = {
+     "Failed to build graphics pipeline state",
+     "Failed to create RHI",
+diff --git a/src/notation/view/widgets/exampleview.cpp b/src/notation/view/widgets/exampleview.cpp
+index 4c205e8c6b..637c6ab50d 100644
+--- a/src/notation/view/widgets/exampleview.cpp
++++ b/src/notation/view/widgets/exampleview.cpp
+@@ -56,6 +56,7 @@ ExampleView::ExampleView(QWidget* parent)
+         }
+     }
+ 
++#ifndef Q_OS_WASM
+     // setup drag canvas state
+     m_stateMachine = new QStateMachine(this);
+     QState* stateActive = new QState;
+@@ -77,6 +78,7 @@ ExampleView::ExampleView(QWidget* parent)
+     m_stateMachine->setInitialState(stateActive);
+ 
+     m_stateMachine->start();
++#endif
+ 
+     m_defaultScaling = 0.9 * notationConfiguration()->notationScaling();
+ }
+@@ -186,8 +188,27 @@ void ExampleView::paintEvent(QPaintEvent* event)
+ void ExampleView::mousePressEvent(QMouseEvent* event)
+ {
+     m_moveStartPoint = toLogical(event->position());
++#ifdef Q_OS_WASM
++    m_dragging = true;
++    setCursor(QCursor(Qt::SizeAllCursor));
++#endif
+ }
+ 
++#ifdef Q_OS_WASM
++void ExampleView::mouseMoveEvent(QMouseEvent* event)
++{
++    if (m_dragging) {
++        dragExampleView(event);
++    }
++}
++
++void ExampleView::mouseReleaseEvent(QMouseEvent*)
++{
++    m_dragging = false;
++    setCursor(QCursor(Qt::ArrowCursor));
++}
++#endif
++
+ PointF ExampleView::toLogical(const QPointF& point)
+ {
+     return m_matrix.inverted().map(PointF::fromQPointF(point));
+@@ -225,12 +246,14 @@ void ExampleView::dragExampleView(QMouseEvent* event)
+     scroll(dx, 0);
+ }
+ 
++#ifndef Q_OS_WASM
+ void DragTransitionExampleView::onTransition(QEvent* event)
+ {
+     QStateMachine::WrappedEvent* wrappedEvent = static_cast<QStateMachine::WrappedEvent*>(event);
+     QMouseEvent* mouseEvent = static_cast<QMouseEvent*>(wrappedEvent->event());
+     canvas->dragExampleView(mouseEvent);
+ }
++#endif
+ 
+ void ExampleView::wheelEvent(QWheelEvent* event)
+ {
+diff --git a/src/notation/view/widgets/exampleview.h b/src/notation/view/widgets/exampleview.h
+index 1199b48f59..cd38e7006c 100644
+--- a/src/notation/view/widgets/exampleview.h
++++ b/src/notation/view/widgets/exampleview.h
+@@ -23,10 +23,12 @@
+ #ifndef MU_NOTATION_EXAMPLEVIEW_H
+ #define MU_NOTATION_EXAMPLEVIEW_H
+ 
++#ifndef Q_OS_WASM
+ #include <QStateMachine>
++#include <QEventTransition>
++#endif
+ #include <QPaintEvent>
+ #include <QFrame>
+-#include <QEventTransition>
+ 
+ #include "engraving/dom/mscoreview.h"
+ 
+@@ -73,6 +75,10 @@ public:
+ 
+ protected:
+     void mousePressEvent(QMouseEvent*) override;
++#ifdef Q_OS_WASM
++    void mouseMoveEvent(QMouseEvent*) override;
++    void mouseReleaseEvent(QMouseEvent*) override;
++#endif
+ 
+     muse::PointF toLogical(const QPointF& point);
+ 
+@@ -87,12 +93,17 @@ private:
+     QColor m_backgroundColor;
+     QPixmap* m_backgroundPixmap;
+ 
++#ifndef Q_OS_WASM
+     QStateMachine* m_stateMachine;
++#else
++    bool m_dragging = false;
++#endif
+     muse::PointF m_moveStartPoint;
+ 
+     double m_defaultScaling = 0;
+ };
+ 
++#ifndef Q_OS_WASM
+ class DragTransitionExampleView : public QEventTransition
+ {
+     ExampleView* canvas;
+@@ -104,6 +115,7 @@ public:
+     DragTransitionExampleView(ExampleView* c)
+         : QEventTransition(c, QEvent::MouseMove), canvas(c) {}
+ };
++#endif
+ }
+ 
+ #endif // MU_NOTATION_EXAMPLEVIEW_H

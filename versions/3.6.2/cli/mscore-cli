@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+//=============================================================================
+//  Drop-in Headless Node.js CLI Wrapper for MuseScore 3.6.2 WebAssembly
+//  SPDX-License-Identifier: MIT
+//  Copyright (c) 2026 Alejandro R. Sedeño and contributors
+//=============================================================================
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const distDir = __dirname;
+const hostCwd = process.cwd();
+const cliArgs = process.argv.slice(2);
+
+if (cliArgs.length === 0) {
+  cliArgs.push('--help');
+}
+
+const AGGREGATED_FONTS = [
+  'fonts/FreeSans.ttf',
+  'fonts/FreeSerif.ttf',
+  'fonts/FreeSerifBold.ttf',
+  'fonts/FreeSerifItalic.ttf',
+  'fonts/FreeSerifBoldItalic.ttf',
+  'fonts/mscore/mscore.ttf',
+];
+
+function ensureMemDir(FS, dirPath) {
+  const parts = dirPath.split('/').filter(Boolean);
+  let cur = '';
+  for (const part of parts) {
+    cur += '/' + part;
+    try {
+      FS.mkdir(cur);
+    } catch (_) {}
+  }
+}
+
+const Module = {
+  arguments: cliArgs,
+  locateFile: (p) => path.resolve(distDir, p),
+  getPreloadedPackage: (remoteName) => {
+    const buf = fs.readFileSync(path.resolve(distDir, remoteName));
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  },
+  preRun: [
+    function mountHostFilesystem() {
+      const FS = Module.FS;
+      const NODEFS = Module.NODEFS;
+      const ENV = Module.ENV;
+
+      // Stage standalone aggregated GPL-3.0+ w/ Font-Exception font files into MEMFS
+      ensureMemDir(FS, '/usr/share/mscore-3.6/fonts/mscore');
+      for (const rel of AGGREGATED_FONTS) {
+        const hostFont = path.join(distDir, rel);
+        if (fs.existsSync(hostFont)) {
+          FS.writeFile('/usr/share/mscore-3.6/' + rel, fs.readFileSync(hostFont));
+        }
+      }
+
+      // Dedicated synthetic MEMFS home that never collides with host /root or /home
+      ensureMemDir(FS, '/__ms3_home');
+      if (ENV) {
+        ENV.HOME = '/__ms3_home';
+        ENV.XDG_CONFIG_HOME = '/__ms3_home/.config';
+        ENV.XDG_DATA_HOME = '/__ms3_home/.local/share';
+        ENV.XDG_CACHE_HOME = '/__ms3_home/.cache';
+        ENV.PWD = hostCwd;
+        if (process.env.TMPDIR) {
+          ENV.TMPDIR = process.env.TMPDIR;
+        }
+      }
+
+      try {
+        FS.rmdir('/home/web_user');
+      } catch (_) {}
+
+      const skip = new Set(['usr', 'dev', 'proc', 'sys', '__ms3_home']);
+      if (process.platform !== 'win32') {
+        for (const entry of fs.readdirSync('/')) {
+          if (skip.has(entry)) continue;
+          const full = '/' + entry;
+          try {
+            // Use lstatSync to skip usr-merged top-level symlinks (/bin, /sbin, /lib, /lib64)
+            if (!fs.lstatSync(full).isDirectory()) continue;
+            ensureMemDir(FS, full);
+            FS.mount(NODEFS, { root: full }, full);
+          } catch (_) {}
+        }
+        // Mount host /usr subdirectories other than /usr/share (keeping /usr/share/mscore-3.6 in MEMFS)
+        if (fs.existsSync('/usr')) {
+          for (const sub of fs.readdirSync('/usr')) {
+            if (sub === 'share') continue;
+            const full = '/usr/' + sub;
+            try {
+              if (!fs.lstatSync(full).isDirectory()) continue;
+              ensureMemDir(FS, full);
+              FS.mount(NODEFS, { root: full }, full);
+            } catch (_) {}
+          }
+        }
+        try {
+          FS.chdir(hostCwd);
+        } catch (err) {
+          process.stderr.write(
+            `[mscore-cli] Warning: working directory '${hostCwd}' is not mounted in Wasm VFS; use paths outside /usr/share.\n`
+          );
+        }
+      }
+    },
+  ],
+  print: (text) => process.stdout.write(text + '\n'),
+  printErr: (text) => process.stderr.write(text + '\n'),
+  onExit: (status) => {
+    process.exitCode = status;
+  },
+};
+
+const cliJsPath = path.join(distDir, 'mscore-cli.js');
+const runner = new Function('Module', 'require', '__dirname', '__filename', fs.readFileSync(cliJsPath, 'utf8'));
+runner(Module, require, distDir, cliJsPath);

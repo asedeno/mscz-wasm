@@ -1,0 +1,668 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index 169be21933..9b4af82bf3 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -304,6 +304,7 @@ if (CC_IS_EMCC)
+     include(exported_functions.cmake)
+     target_link_options(MuseScoreStudio PRIVATE ${EMCC_LINKER_FLAGS})
+     target_link_options(MuseScoreStudio PRIVATE ${EXPORTED_FUNCTIONS})
++    set_target_properties(MuseScoreStudio PROPERTIES QT_WASM_EXTRA_EXPORTED_METHODS "ccall,HEAPU8")
+ endif()
+ 
+ 
+@@ -415,6 +416,8 @@ elseif(OS_IS_MAC)
+ ###########################################
+ elseif(OS_IS_WASM)
+ 
++    target_link_options(MuseScoreStudio PRIVATE -g0)
++
+     add_custom_command(
+         TARGET MuseScoreStudio
+         POST_BUILD
+diff --git a/src/app/exported_functions.cmake b/src/app/exported_functions.cmake
+index 911dba3122..c2ccaf33a6 100644
+--- a/src/app/exported_functions.cmake
++++ b/src/app/exported_functions.cmake
+@@ -1,2 +1,2 @@
+ 
+-set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_startAudioProcessing,_addSoundFont]")
++set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_addSoundFont]")
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index 2ac78a8956..9a43cc0603 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -182,12 +182,14 @@ int main(int argc, char** argv)
+ 
+     app->setupNewContext();
+ 
++#ifndef Q_OS_WASM
+     LOGI() << QString("SSL Info: supported: %1, build: %2, runtime: %3, active backend: %4, available backends: %5")
+         .arg(QSslSocket::supportsSsl())
+         .arg(QSslSocket::sslLibraryBuildVersionString())
+         .arg(QSslSocket::sslLibraryVersionString())
+         .arg(QSslSocket::activeBackend())
+         .arg(QSslSocket::availableBackends().join(", "));
++#endif
+ 
+     // ====================================================
+     // Run main loop
+diff --git a/src/app/webapi_export.cpp b/src/app/webapi_export.cpp
+index 3d3d05b5dc..52c510bbb9 100644
+--- a/src/app/webapi_export.cpp
++++ b/src/app/webapi_export.cpp
+@@ -30,6 +30,9 @@ extern "C" {
+ EMSCRIPTEN_KEEPALIVE
+ void load(const void* source, unsigned int len) { WebApi::instance()->load(source, len); }
+ 
++EMSCRIPTEN_KEEPALIVE
++void save() { WebApi::instance()->save(); }
++
+ EMSCRIPTEN_KEEPALIVE
+ void addSoundFont(const char* uri)
+ {
+diff --git a/src/engraving/api/v1/util.cpp b/src/engraving/api/v1/util.cpp
+index a1135ad8c3..631ff9f1f7 100644
+--- a/src/engraving/api/v1/util.cpp
++++ b/src/engraving/api/v1/util.cpp
+@@ -272,15 +272,24 @@ int FileIO::modifiedTime()
+ 
+ void MsProcess::start(const QString& command)
+ {
++#ifdef Q_OS_WASM
++    Q_UNUSED(command);
++#else
+     QT_WARNING_PUSH;
+     QT_WARNING_DISABLE_DEPRECATED;
+     DEPRECATED_USE("startWithArgs(program, [arg1, arg2, ...])");
+     QProcess::start(command);
+     QT_WARNING_POP;
++#endif
+ }
+ 
+ void MsProcess::startWithArgs(const QString& program, const QStringList& args)
+ {
++#ifdef Q_OS_WASM
++    Q_UNUSED(program);
++    Q_UNUSED(args);
++#else
+     QProcess::start(program, args, ReadWrite);
++#endif
+ }
+ }
+diff --git a/src/engraving/api/v1/util.h b/src/engraving/api/v1/util.h
+index 982d3d61fa..4a150bc9c2 100644
+--- a/src/engraving/api/v1/util.h
++++ b/src/engraving/api/v1/util.h
+@@ -124,6 +124,22 @@ private:
+ ///   plugin to be platform dependant. \since MuseScore 3.2
+ //---------------------------------------------------------
+ 
++#ifdef Q_OS_WASM
++class MsProcess : public QObject
++{
++    Q_OBJECT
++
++public:
++    MsProcess(QObject* parent = 0)
++        : QObject(parent) {}
++
++public slots:
++    Q_INVOKABLE void start(const QString& command);
++    Q_INVOKABLE void startWithArgs(const QString& program, const QStringList& args);
++    Q_INVOKABLE bool waitForFinished(int msecs = 30000) { Q_UNUSED(msecs); return false; }
++    Q_INVOKABLE QByteArray readAllStandardOutput() { return QByteArray(); }
++};
++#else
+ class MsProcess : public QProcess
+ {
+     Q_OBJECT
+@@ -147,4 +163,5 @@ public slots:
+     /// --
+     Q_INVOKABLE QByteArray readAllStandardOutput() { return QProcess::readAllStandardOutput(); }
+ };
++#endif
+ }
+diff --git a/src/framework/audio/driver/platform/web/webaudiodriver.cpp b/src/framework/audio/driver/platform/web/webaudiodriver.cpp
+index be6fc8db66..0964caa315 100644
+--- a/src/framework/audio/driver/platform/web/webaudiodriver.cpp
++++ b/src/framework/audio/driver/platform/web/webaudiodriver.cpp
+@@ -37,6 +37,11 @@ std::string WebAudioDriver::name() const
+     return "web";
+ }
+ 
++AudioDeviceID WebAudioDriver::defaultDevice() const
++{
++    return outputDevice();
++}
++
+ bool WebAudioDriver::open(const Spec& spec, Spec* activeSpec)
+ {
+     LOGI() << "try open driver";
+@@ -118,16 +123,16 @@ async::Notification WebAudioDriver::outputDeviceSampleRateChanged() const
+     return n;
+ }
+ 
+-std::vector<unsigned int> WebAudioDriver::availableOutputDeviceBufferSizes() const
++std::vector<samples_t> WebAudioDriver::availableOutputDeviceBufferSizes() const
+ {
+-    std::vector<unsigned int> sizes;
++    std::vector<samples_t> sizes;
+     sizes.push_back(m_activeSpec.output.samplesPerChannel);
+     return sizes;
+ }
+ 
+-std::vector<unsigned int> WebAudioDriver::availableOutputDeviceSampleRates() const
++std::vector<sample_rate_t> WebAudioDriver::availableOutputDeviceSampleRates() const
+ {
+-    std::vector<unsigned int> sizes;
++    std::vector<sample_rate_t> sizes;
+     sizes.push_back(m_activeSpec.output.sampleRate);
+     return sizes;
+ }
+diff --git a/src/framework/audio/driver/platform/web/webaudiodriver.h b/src/framework/audio/driver/platform/web/webaudiodriver.h
+index e05cfa2255..f6972fffd0 100644
+--- a/src/framework/audio/driver/platform/web/webaudiodriver.h
++++ b/src/framework/audio/driver/platform/web/webaudiodriver.h
+@@ -35,6 +35,7 @@ public:
+     void init() override;
+ 
+     std::string name() const override;
++    AudioDeviceID defaultDevice() const override;
+     bool open(const Spec& spec, Spec* activeSpec) override;
+     void close() override;
+     bool isOpened() const override;
+@@ -42,23 +43,23 @@ public:
+     const Spec& activeSpec() const override;
+     async::Channel<Spec> activeSpecChanged() const override;
+ 
+-    bool setOutputDeviceBufferSize(unsigned int bufferSize) override;
+-    async::Notification outputDeviceBufferSizeChanged() const override;
+-    bool setOutputDeviceSampleRate(unsigned int sampleRate) override;
+-    async::Notification outputDeviceSampleRateChanged() const override;
+-    std::vector<unsigned int> availableOutputDeviceBufferSizes() const override;
+-    std::vector<unsigned int> availableOutputDeviceSampleRates() const override;
++    bool setOutputDeviceBufferSize(unsigned int bufferSize);
++    async::Notification outputDeviceBufferSizeChanged() const;
++    bool setOutputDeviceSampleRate(unsigned int sampleRate);
++    async::Notification outputDeviceSampleRateChanged() const;
++    std::vector<samples_t> availableOutputDeviceBufferSizes() const override;
++    std::vector<sample_rate_t> availableOutputDeviceSampleRates() const override;
+ 
+-    AudioDeviceID outputDevice() const override;
+-    bool selectOutputDevice(const AudioDeviceID& id) override;
+-    bool resetToDefaultOutputDevice() override;
+-    async::Notification outputDeviceChanged() const override;
++    AudioDeviceID outputDevice() const;
++    bool selectOutputDevice(const AudioDeviceID& id);
++    bool resetToDefaultOutputDevice();
++    async::Notification outputDeviceChanged() const;
+ 
+     AudioDeviceList availableOutputDevices() const override;
+     async::Notification availableOutputDevicesChanged() const override;
+ 
+-    void resume() override;
+-    void suspend() override;
++    void resume();
++    void suspend();
+ 
+ private:
+ 
+diff --git a/src/framework/audio/main/audiomodule.cpp b/src/framework/audio/main/audiomodule.cpp
+index 3469ed4fd3..17bfa285e2 100644
+--- a/src/framework/audio/main/audiomodule.cpp
++++ b/src/framework/audio/main/audiomodule.cpp
+@@ -71,7 +71,7 @@ void AudioModule::registerExports()
+ 
+ #ifdef Q_OS_WASM
+     m_rpcChannel = std::make_shared<rpc::WebRpcChannel>();
+-    m_soundFontController = std::make_shared<WebSoundFontController>();
++    m_soundFontController = std::make_shared<WebSoundFontController>(iocContext());
+ #else
+     m_rpcChannel = std::make_shared<rpc::GeneralRpcChannel>();
+     m_soundFontController = std::make_shared<GeneralSoundFontController>(iocContext());
+diff --git a/src/framework/audio/main/platform/web/websoundfontcontroller.h b/src/framework/audio/main/platform/web/websoundfontcontroller.h
+index 6a90a0805d..a969e9c717 100644
+--- a/src/framework/audio/main/platform/web/websoundfontcontroller.h
++++ b/src/framework/audio/main/platform/web/websoundfontcontroller.h
+@@ -29,12 +29,13 @@
+ #include "audio/common/rpc/irpcchannel.h"
+ 
+ namespace muse::audio {
+-class WebSoundFontController : public ISoundFontController, public async::Asyncable
++class WebSoundFontController : public ISoundFontController, public Contextable, public async::Asyncable
+ {
+-    ContextInject<rpc::IRpcChannel> channel;
++    ContextInject<rpc::IRpcChannel> channel = { this };
+ 
+ public:
+-    WebSoundFontController() = default;
++    WebSoundFontController(const modularity::ContextPtr& iocCtx)
++        : Contextable(iocCtx) {}
+ 
+     void loadSoundFonts() override;
+ 
+diff --git a/src/framework/global/internal/platform/web/webinteractive.cpp b/src/framework/global/internal/platform/web/webinteractive.cpp
+index 327c37dea1..450817b629 100644
+--- a/src/framework/global/internal/platform/web/webinteractive.cpp
++++ b/src/framework/global/internal/platform/web/webinteractive.cpp
+@@ -309,19 +309,24 @@ void WebInteractive::raise(const UriQuery& uri)
+     m_origin->raise(uri);
+ }
+ 
+-void WebInteractive::close(const UriQuery& uri)
++async::Promise<Ret> WebInteractive::close(const UriQuery& uri)
+ {
+-    m_origin->close(uri);
++    return m_origin->close(uri);
+ }
+ 
+-void WebInteractive::close(const Uri& uri)
++async::Promise<Ret> WebInteractive::close(const Uri& uri)
+ {
+-    m_origin->close(uri);
++    return m_origin->close(uri);
+ }
+ 
+-void WebInteractive::closeAllDialogs()
++Ret WebInteractive::closeSync(const UriQuery& uri)
+ {
+-    m_origin->closeAllDialogs();
++    return m_origin->closeSync(uri);
++}
++
++Ret WebInteractive::closeAllDialogsSync()
++{
++    return m_origin->closeAllDialogsSync();
+ }
+ 
+ ValCh<Uri> WebInteractive::currentUri() const
+diff --git a/src/framework/global/internal/platform/web/webinteractive.h b/src/framework/global/internal/platform/web/webinteractive.h
+index 32711abb36..3f38314d12 100644
+--- a/src/framework/global/internal/platform/web/webinteractive.h
++++ b/src/framework/global/internal/platform/web/webinteractive.h
+@@ -96,9 +96,10 @@ public:
+ 
+     void raise(const muse::UriQuery& uri) override;
+ 
+-    void close(const muse::UriQuery& uri) override;
+-    void close(const muse::Uri& uri) override;
+-    void closeAllDialogs() override;
++    muse::async::Promise<muse::Ret> close(const muse::UriQuery& uri) override;
++    muse::async::Promise<muse::Ret> close(const muse::Uri& uri) override;
++    muse::Ret closeSync(const muse::UriQuery& uri) override;
++    muse::Ret closeAllDialogsSync() override;
+ 
+     muse::ValCh<muse::Uri> currentUri() const override;
+     muse::RetVal<bool> isCurrentUriDialog() const override;
+diff --git a/src/web/appjs/appjsmodule.cpp b/src/web/appjs/appjsmodule.cpp
+index f4028bb8cd..439b04088b 100644
+--- a/src/web/appjs/appjsmodule.cpp
++++ b/src/web/appjs/appjsmodule.cpp
+@@ -35,7 +35,7 @@ std::string AppJsModule::moduleName() const
+ 
+ void AppJsModule::onInit(const muse::IApplication::RunMode&)
+ {
+-    WebApi::instance()->init();
++    WebApi::instance()->init(iocContext());
+ }
+ 
+ void AppJsModule::onDeinit()
+diff --git a/src/web/appjs/webapi.cpp b/src/web/appjs/webapi.cpp
+index 7479f3ad03..ee9108f7dc 100644
+--- a/src/web/appjs/webapi.cpp
++++ b/src/web/appjs/webapi.cpp
+@@ -59,11 +59,13 @@ WebApi* WebApi::instance()
+     return &a;
+ }
+ 
+-void WebApi::init()
++void WebApi::init(const muse::modularity::ContextPtr& ctx)
+ {
++    *static_cast<muse::Contextable*>(this) = muse::Contextable(ctx);
++
+     auto onProjectChanged = [this]() {
+         if (m_currentProject) {
+-            m_currentProject->saveComplited().resetOnReceive(this);
++            m_currentProject->saveComplited().disconnect(this);
+         }
+ 
+         m_currentProject = globalContext()->currentProject();
+@@ -83,8 +85,11 @@ void WebApi::init()
+ void WebApi::deinit()
+ {
+     if (m_currentProject) {
+-        m_currentProject->saveComplited().resetOnReceive(this);
++        m_currentProject->saveComplited().disconnect(this);
++        m_currentProject = nullptr;
+     }
++
++    *static_cast<muse::Contextable*>(this) = muse::Contextable(muse::modularity::ContextPtr());
+ }
+ 
+ void WebApi::load(const void* source, unsigned int len)
+@@ -102,6 +107,33 @@ void WebApi::load(const void* source, unsigned int len)
+     dispatcher()->dispatch("file-open", actions::ActionData::make_arg1(QUrl::fromLocalFile(tempFilePath.toQString())));
+ }
+ 
++void WebApi::save()
++{
++    project::INotationProjectPtr project = m_currentProject;
++    bool isSubscribed = (project != nullptr);
++    if (!project) {
++        project = globalContext()->currentProject();
++    }
++
++    if (!project) {
++        LOGW() << "WebApi::save: no current project";
++        return;
++    }
++
++    io::path_t exportPath = "/mu/temp/export.mscz";
++    io::File::remove(exportPath);
++
++    Ret ret = project->save(exportPath, project::SaveMode::SaveCopy);
++    if (!ret) {
++        LOGE() << "WebApi::save: failed to save project, err: " << ret.toString();
++        return;
++    }
++
++    if (!isSubscribed) {
++        onProjectSaved(exportPath, project::SaveMode::SaveCopy);
++    }
++}
++
+ void WebApi::addSoundFont(const std::string& uri)
+ {
+     soundFontController()->addSoundFont(Uri(uri));
+diff --git a/src/web/appjs/webapi.h b/src/web/appjs/webapi.h
+index e4df15ad6a..bb97337a71 100644
+--- a/src/web/appjs/webapi.h
++++ b/src/web/appjs/webapi.h
+@@ -31,28 +31,30 @@
+ #include "audio/main/isoundfontcontroller.h"
+ 
+ namespace mu::appjs {
+-class WebApi : public muse::async::Asyncable
++class WebApi : public muse::Contextable, public muse::async::Asyncable
+ {
+-    inline static muse::GlobalInject<muse::IInteractive> interactive;
+-    inline static muse::GlobalInject<muse::actions::IActionsDispatcher> dispatcher;
+-    inline static muse::GlobalInject<mu::context::IGlobalContext> globalContext;
+-    inline static muse::GlobalInject<muse::audio::IStartAudioController> startAudioController;
+-    inline static muse::GlobalInject<muse::audio::ISoundFontController> soundFontController;
++    muse::ContextInject<muse::IInteractive> interactive = { this };
++    muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher = { this };
++    muse::ContextInject<mu::context::IGlobalContext> globalContext = { this };
++    muse::ContextInject<muse::audio::IStartAudioController> startAudioController = { this };
++    muse::ContextInject<muse::audio::ISoundFontController> soundFontController = { this };
+ 
+ public:
+ 
+     static WebApi* instance();
+ 
+-    void init();
++    void init(const muse::modularity::ContextPtr& ctx);
+     void deinit();
+ 
+     void load(const void* source, unsigned int len);
++    void save();
+     void addSoundFont(const std::string& uri);
+     void startAudioProcessing();
+ 
+ private:
+ 
+-    WebApi() = default;
++    WebApi()
++        : muse::Contextable(muse::modularity::ContextPtr()) {}
+ 
+     void onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode mode);
+ 
+diff --git a/src/web/appshell/CMakeLists.txt b/src/web/appshell/CMakeLists.txt
+index 94d35b845b..136f07b6c7 100644
+--- a/src/web/appshell/CMakeLists.txt
++++ b/src/web/appshell/CMakeLists.txt
+@@ -18,42 +18,40 @@
+ # You should have received a copy of the GNU General Public License
+ # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ 
+-declare_module(appshell)
++muse_create_module(appshell)
+ 
+-set(MODULE_QRC appshell.qrc)
+-set(MODULE_QML_IMPORT ${CMAKE_CURRENT_LIST_DIR}/qml)
++set_target_properties(appshell PROPERTIES AUTORCC ON)
+ 
+-set(MODULE_SRC
+-    ${CMAKE_CURRENT_LIST_DIR}/appshellmodule.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/appshellmodule.h
+-    ${CMAKE_CURRENT_LIST_DIR}/iappshellconfiguration.h
+-    ${CMAKE_CURRENT_LIST_DIR}/appshelltypes.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationuiactions.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationuiactions.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/appshellconfiguration.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/appshellconfiguration.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationactioncontroller.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationactioncontroller.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/istartupscenario.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/startupscenario.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/startupscenario.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/appmenumodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/appmenumodel.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationpagemodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationpagemodel.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationstatusbarmodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationstatusbarmodel.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/navigableappmenumodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/navigableappmenumodel.h
+-    )
++target_sources(appshell PRIVATE
++    appshell.qrc
++    appshellmodule.cpp
++    appshellmodule.h
++    iappshellconfiguration.h
++    appshelltypes.h
++    internal/applicationuiactions.cpp
++    internal/applicationuiactions.h
++    internal/appshellconfiguration.cpp
++    internal/appshellconfiguration.h
++    internal/applicationactioncontroller.cpp
++    internal/applicationactioncontroller.h
++    internal/istartupscenario.h
++    internal/startupscenario.cpp
++    internal/startupscenario.h
++    view/appmenumodel.cpp
++    view/appmenumodel.h
++    view/notationpagemodel.cpp
++    view/notationpagemodel.h
++    view/notationstatusbarmodel.cpp
++    view/notationstatusbarmodel.h
++    view/navigableappmenumodel.cpp
++    view/navigableappmenumodel.h
++)
+ 
+-set(MODULE_LINK
++find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
++
++target_link_libraries(appshell PRIVATE
+     muse::ui
+     muse::uicomponents
+     Qt::Quick
+-    )
+-
+-# we use QKeyMapper to fix https://github.com/musescore/MuseScore/issues/10181
+-set(MODULE_INCLUDE_PRIVATE ${Qt6Gui_PRIVATE_INCLUDE_DIRS} )
+-
+-setup_module()
++    Qt6::GuiPrivate
++)
+diff --git a/src/web/appshell/internal/applicationuiactions.cpp b/src/web/appshell/internal/applicationuiactions.cpp
+index 44a2d99b65..989aee35b4 100644
+--- a/src/web/appshell/internal/applicationuiactions.cpp
++++ b/src/web/appshell/internal/applicationuiactions.cpp
+@@ -173,10 +173,6 @@ void ApplicationUiActions::init()
+     brailleConfiguration()->braillePanelEnabledChanged().onNotify(this, [this]() {
+         m_actionCheckedChanged.send({ TOGGLE_BRAILLE_ACTION_CODE });
+     });
+-
+-    notationConfiguration()->useNewPercussionPanelChanged().onNotify(this, [this]() {
+-        m_actionEnabledChanged.send({ TOGGLE_PERCUSSION_PANEL_ACTION_CODE });
+-    });
+ }
+ 
+ void ApplicationUiActions::listenOpenedDocksChanged(IDockWindow* window)
+@@ -209,10 +205,6 @@ const muse::ui::UiActionList& ApplicationUiActions::actionsList() const
+ 
+ bool ApplicationUiActions::actionEnabled(const UiAction& act) const
+ {
+-    if (act.code == TOGGLE_PERCUSSION_PANEL_ACTION_CODE) {
+-        return notationConfiguration()->useNewPercussionPanel();
+-    }
+-
+     return m_controller->canReceiveAction(act.code);
+ }
+ 
+diff --git a/src/web/appshell/view/notationpagemodel.cpp b/src/web/appshell/view/notationpagemodel.cpp
+index 4e9e9b039d..09fdf99e23 100644
+--- a/src/web/appshell/view/notationpagemodel.cpp
++++ b/src/web/appshell/view/notationpagemodel.cpp
+@@ -68,15 +68,6 @@ void NotationPageModel::init()
+ 
+     updateDrumsetPanelVisibility();
+     updatePercussionPanelVisibility();
+-
+-    notationConfiguration()->useNewPercussionPanelChanged().onNotify(this, [this]() {
+-        updateDrumsetPanelVisibility();
+-        updatePercussionPanelVisibility();
+-    });
+-
+-    notationConfiguration()->percussionPanelAutoShowModeChanged().onNotify(this, [this]() {
+-        updatePercussionPanelVisibility();
+-    });
+ }
+ 
+ QString NotationPageModel::notationToolBarName() const
+@@ -193,123 +184,8 @@ void NotationPageModel::toggleDock(const QString& name)
+ 
+ void NotationPageModel::updateDrumsetPanelVisibility()
+ {
+-    TRACEFUNC;
+-
+-    const muse::dock::IDockWindow* window = dockWindowProvider()->window();
+-    if (!window) {
+-        return;
+-    }
+-
+-    auto setDrumsetPanelOpen = [this, window](bool open) {
+-        if (open == window->isDockOpen(DRUMSET_PANEL_NAME)) {
+-            return;
+-        }
+-
+-        //! NOTE: ensure we don't dispatch it multiple times in succession
+-        muse::async::Async::call(this, [=]() {
+-            dispatcher()->dispatch("dock-set-open", ActionData::make_arg2<QString, bool>(DRUMSET_PANEL_NAME, open));
+-        });
+-    };
+-
+-    // This should never be open when the new percussion panel is in use...
+-    if (notationConfiguration()->useNewPercussionPanel()) {
+-        setDrumsetPanelOpen(false);
+-        return;
+-    }
+-
+-    const INotationPtr notation = globalContext()->currentNotation();
+-    if (!notation) {
+-        setDrumsetPanelOpen(false);
+-        return;
+-    }
+-
+-    const INotationNoteInputPtr noteInput = notation->interaction()->noteInput();
+-    const bool shouldOpen = noteInput->isNoteInputMode() && noteInput->state().drumset() != nullptr;
+-
+-    setDrumsetPanelOpen(shouldOpen);
+ }
+ 
+ void NotationPageModel::updatePercussionPanelVisibility()
+ {
+-    TRACEFUNC;
+-
+-    //! NOTE: If the user is entering percussion notes with the piano keyboard, we can assume that they
+-    //! don't want the percussion panel to auto-show...
+-    const muse::dock::IDockWindow* window = dockWindowProvider()->window();
+-    if (!window || window->isDockOpen(PIANO_KEYBOARD_PANEL_NAME)) {
+-        return;
+-    }
+-
+-    auto setPercussionPanelOpen = [this, window](bool open) {
+-        if (open == window->isDockOpen(PERCUSSION_PANEL_NAME)) {
+-            return;
+-        }
+-
+-        //! NOTE: ensure we don't dispatch it multiple times in succession
+-        muse::async::Async::call(this, [=]() {
+-            dispatcher()->dispatch("dock-set-open", ActionData::make_arg2<QString, bool>(PERCUSSION_PANEL_NAME, open));
+-        });
+-    };
+-
+-    // This should never be open when the old drumset panel is in use...
+-    if (!notationConfiguration()->useNewPercussionPanel()) {
+-        setPercussionPanelOpen(false);
+-        return;
+-    }
+-
+-    const PercussionPanelAutoShowMode autoShowMode = notationConfiguration()->percussionPanelAutoShowMode();
+-    const INotationPtr notation = globalContext()->currentNotation();
+-    if (!notation || !notation->elements() || autoShowMode == PercussionPanelAutoShowMode::NEVER) {
+-        return;
+-    }
+-
+-    const INotationNoteInputPtr noteInput = notation->interaction()->noteInput();
+-    const bool autoClose = notationConfiguration()->autoClosePercussionPanel();
+-    if (noteInput && !noteInput->isNoteInputMode() && autoShowMode == PercussionPanelAutoShowMode::UNPITCHED_STAFF_NOTE_INPUT) {
+-        if (autoClose) {
+-            setPercussionPanelOpen(false);
+-        }
+-        return;
+-    }
+-
+-    const mu::engraving::Score* score = notation->elements()->msScore();
+-    const INotationSelectionPtr selection = notation->interaction()->selection();
+-    if (!score || !selection || selection->isNone()) {
+-        if (autoClose) {
+-            setPercussionPanelOpen(false);
+-        }
+-        return;
+-    }
+-
+-    if (selection->isRange()) {
+-        const INotationSelectionRangePtr rangeSelection = selection->range();
+-        if (!rangeSelection) {
+-            if (autoClose) {
+-                setPercussionPanelOpen(false);
+-            }
+-            return;
+-        }
+-        for (const Part* p : rangeSelection->selectedParts()) {
+-            if (p->hasDrumStaff()) {
+-                continue;
+-            }
+-            if (autoClose) {
+-                setPercussionPanelOpen(false);
+-            }
+-            return;
+-        }
+-    } else {
+-        for (const EngravingItem* e : selection->elements()) {
+-            const Staff* staff = e->staff();
+-            if (staff && staff->isDrumStaff(e->tick())) {
+-                continue;
+-            }
+-            if (autoClose) {
+-                setPercussionPanelOpen(false);
+-            }
+-            return;
+-        }
+-    }
+-
+-    setPercussionPanelOpen(true);
+ }

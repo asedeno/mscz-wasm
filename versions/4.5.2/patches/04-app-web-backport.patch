@@ -1,0 +1,5884 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/SetupConfigure.cmake b/SetupConfigure.cmake
+index 12f2c1b6df..cf01bc23d1 100644
+--- a/SetupConfigure.cmake
++++ b/SetupConfigure.cmake
+@@ -111,6 +111,71 @@ if (OS_IS_FBSD)
+     set(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT OFF)
+ endif()
+ 
++set(MUE_CONFIGURATION_IS_APPWEB OFF)
++set(MUE_CONFIGURATION_IS_WASMCLI OFF)
++
++###########################################
++# CONFIGURE: Web App (Browser GUI)
++###########################################
++if(BUILD_CONFIGURE STREQUAL "APP-WEB")
++    set(MUE_CONFIGURATION_IS_APPWEB ON)
++
++    set(MUE_GENERAL_APP ON)
++    set(MUSE_ENABLE_UNIT_TESTS OFF)
++    set(MUSE_COMPILE_ASAN OFF)
++    set(MUE_RUN_LRELEASE OFF)
++    set(MUE_DOWNLOAD_SOUNDFONT OFF)
++    set(MUE_INSTALL_SOUNDFONT OFF)
++
++    set(MUSE_MODULE_UI ON)
++    set(MUSE_MODULE_SHORTCUTS ON)
++    set(MUE_BUILD_APPSHELL_MODULE ON)
++    set(MUE_BUILD_PROJECT_MODULE ON)
++    set(MUE_BUILD_NOTATION_MODULE ON)
++    set(MUE_BUILD_INSPECTOR_MODULE ON)
++    set(MUE_BUILD_INSTRUMENTSSCENE_MODULE ON)
++    set(MUE_BUILD_PALETTE_MODULE ON)
++
++    set(MUSE_MODULE_DOCKWINDOW OFF)
++    set(MUE_BUILD_PRINT_MODULE OFF)
++    set(MUSE_MODULE_ACCESSIBILITY OFF)
++    if (NOT DEFINED MUSE_WEB_ENABLE_AUDIO)
++        set(MUSE_WEB_ENABLE_AUDIO OFF)
++    endif()
++    if (MUSE_WEB_ENABLE_AUDIO)
++        set(MUSE_MODULE_AUDIO ON)
++        set(MUSE_MODULE_AUDIO_EXPORT OFF)
++        set(MUSE_MODULE_MPE ON)
++        set(MUE_BUILD_PLAYBACK_MODULE ON)
++    else()
++        set(MUSE_MODULE_AUDIO OFF)
++        set(MUSE_MODULE_MPE OFF)
++        set(MUE_BUILD_PLAYBACK_MODULE OFF)
++    endif()
++    set(MUSE_MODULE_AUDIOPLUGINS OFF)
++    set(MUSE_MODULE_MIDI OFF)
++    set(MUSE_MODULE_MUSESAMPLER OFF)
++    set(MUSE_MODULE_NETWORK OFF)
++    set(MUSE_MODULE_VST OFF)
++    set(MUSE_MODULE_AUTOBOT OFF)
++    set(MUSE_MODULE_CLOUD OFF)
++    set(MUSE_MODULE_LANGUAGES OFF)
++    set(MUSE_MODULE_LEARN OFF)
++    set(MUSE_MODULE_MULTIINSTANCES OFF)
++    set(MUSE_MODULE_EXTENSIONS OFF)
++    set(MUSE_MODULE_UPDATE OFF)
++    set(MUSE_MODULE_WORKSPACE OFF)
++    set(MUSE_MODULE_TOURS OFF)
++    set(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT OFF)
++
++    set(MUE_BUILD_CONVERTER_MODULE OFF)
++    set(MUE_BUILD_MUSESOUNDS_MODULE OFF)
++    set(MUE_BUILD_BRAILLE_MODULE OFF)
++    set(MUE_BUILD_IMPORTEXPORT_MODULE OFF)
++    set(MUE_BUILD_IMAGESEXPORT_MODULE OFF)
++    set(MUE_BUILD_VIDEOEXPORT_MODULE OFF)
++endif()
++
+ ###########################################
+ # CONFIGURE: Wasm CLI (Headless Node.js / Daemon)
+ ###########################################
+@@ -325,6 +390,7 @@ def_opt(MUE_BUILD_PLAYBACK_MODULE ${MUE_BUILD_PLAYBACK_MODULE})
+ def_opt(MUE_BUILD_PRINT_MODULE ${MUE_BUILD_PRINT_MODULE})
+ def_opt(MUE_BUILD_PROJECT_MODULE ${MUE_BUILD_PROJECT_MODULE})
+ def_opt(MUE_CONFIGURATION_IS_WASMCLI ${MUE_CONFIGURATION_IS_WASMCLI})
++def_opt(MUE_CONFIGURATION_IS_APPWEB ${MUE_CONFIGURATION_IS_APPWEB})
+ def_opt(MUE_BUILD_IMPORTEXPORT_MODULE ${MUE_BUILD_IMPORTEXPORT_MODULE})
+ def_opt(MUE_BUILD_VIDEOEXPORT_MODULE ${MUE_BUILD_VIDEOEXPORT_MODULE})
+ def_opt(MUE_BUILD_IMAGESEXPORT_MODULE ${MUE_BUILD_IMAGESEXPORT_MODULE})
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index e0d7e99cd6..5402c7f08f 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -26,7 +26,15 @@ add_subdirectory(app)
+ 
+ # Modules
+ if (MUE_BUILD_APPSHELL_MODULE)
+-    add_subdirectory(appshell)
++    if (MUE_CONFIGURATION_IS_APPWEB)
++        add_subdirectory(appshell_web)
++    else()
++        add_subdirectory(appshell)
++    endif()
++endif()
++
++if (MUE_CONFIGURATION_IS_APPWEB)
++    add_subdirectory(webbridge)
+ endif()
+ 
+ if (MUE_BUILD_BRAILLE_MODULE)
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index 304d7f5988..495e0a46fa 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -213,6 +213,9 @@ if (OS_IS_WASM AND MUE_CONFIGURATION_IS_WASMCLI)
+         add_subdirectory(${QHEADLESS_DIR} qheadless)
+         list(APPEND LINK_LIB qheadless)
+     endif()
++elseif (OS_IS_WASM AND MUE_CONFIGURATION_IS_APPWEB)
++    list(APPEND MSCORE_APPEND_SRC webapi_export.cpp)
++    list(APPEND LINK_LIB webbridge)
+ endif()
+ 
+ ###########################################
+@@ -298,6 +301,16 @@ if (OS_IS_WASM)
+             "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_ms45_daemon_init,_ms45_daemon_run_job]"
+         )
+     else()
++        include(exported_functions.cmake)
++        target_link_options(MuseScoreStudio PRIVATE
++            -lembind
++            "SHELL:-s ALLOW_MEMORY_GROWTH=1"
++            "SHELL:-s INITIAL_MEMORY=134217728"
++            "SHELL:-s MAXIMUM_MEMORY=2147483648"
++            "SHELL:-s STACK_SIZE=5242880"
++            "SHELL:-s FORCE_FILESYSTEM=1"
++            ${EXPORTED_FUNCTIONS}
++        )
+         set_target_properties(MuseScoreStudio PROPERTIES QT_WASM_EXTRA_EXPORTED_METHODS "ccall,HEAPU8")
+     endif()
+ endif(OS_IS_WASM)
+@@ -474,15 +487,14 @@ elseif(OS_IS_MAC)
+ # Wasm
+ ###########################################
+ elseif(OS_IS_WASM)
+-    if (NOT MUE_CONFIGURATION_IS_WASMCLI)
+-        function(copy_html_js_launch_files target)
+-            set(APPNAME ${target})
+-            configure_file("${_qt6Core_install_prefix}/plugins/platforms/wasm_shell.html" "public_html/${target}.qt.html")
+-            configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtloader.js" public_html/qtloader.js COPYONLY)
+-            configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtlogo.svg" public_html/qtlogo.svg COPYONLY)
+-        endfunction()
+-
+-        copy_html_js_launch_files(MuseScoreStudio)
++    if (MUE_CONFIGURATION_IS_APPWEB)
++        add_custom_command(
++            TARGET MuseScoreStudio
++            POST_BUILD
++            COMMAND node ${PROJECT_SOURCE_DIR}/src/webbridge/install.js ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
++            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
++            COMMENT "Install webbridge js api..."
++        )
+     endif()
+ 
+ else()
+diff --git a/src/app/appfactory.cpp b/src/app/appfactory.cpp
+index 8b5e0eaac0..3754be8857 100644
+--- a/src/app/appfactory.cpp
++++ b/src/app/appfactory.cpp
+@@ -111,8 +111,16 @@
+ 
+ // Modules
+ #ifdef MUE_BUILD_APPSHELL_MODULE
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "appshell_web/appshellmodule.h"
++#else
+ #include "appshell/appshellmodule.h"
+ #endif
++#endif
++
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "webbridge/webbridgemodule.h"
++#endif
+ 
+ #ifdef MUSE_MODULE_AUTOBOT
+ #include "autobot/autobotmodule.h"
+@@ -331,6 +339,10 @@ std::shared_ptr<muse::IApplication> AppFactory::newGuiApp(const CmdOptions& opti
+     app->addModule(new muse::workspace::WorkspaceModule());
+     app->addModule(new mu::workspacescene::WorkspaceSceneModule());
+ 
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++    app->addModule(new mu::webbridge::WebBridgeModule());
++#endif
++
+     return app;
+ }
+ 
+@@ -447,5 +459,9 @@ std::shared_ptr<muse::IApplication> AppFactory::newConsoleApp(const CmdOptions&
+     app->addModule(new muse::workspace::WorkspaceModule());
+     app->addModule(new mu::workspacescene::WorkspaceSceneModule());
+ 
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++    app->addModule(new mu::webbridge::WebBridgeModule());
++#endif
++
+     return app;
+ }
+diff --git a/src/app/exported_functions.cmake b/src/app/exported_functions.cmake
+new file mode 100644
+index 0000000000..648643a373
+--- /dev/null
++++ b/src/app/exported_functions.cmake
+@@ -0,0 +1 @@
++set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save]")
+diff --git a/src/app/internal/guiapp.cpp b/src/app/internal/guiapp.cpp
+index 615c0dfdfd..3863e76e50 100644
+--- a/src/app/internal/guiapp.cpp
++++ b/src/app/internal/guiapp.cpp
+@@ -2,10 +2,14 @@
+ 
+ #include <QApplication>
+ #include <QQmlApplicationEngine>
++#ifndef Q_OS_WASM
+ #include <QThreadPool>
++#endif
+ #include <QQuickWindow>
+ 
++#ifndef MUE_CONFIGURATION_IS_APPWEB
+ #include "appshell/view/internal/splashscreen/splashscreen.h"
++#endif
+ #include "ui/iuiengine.h"
+ 
+ #include "muse_framework_config.h"
+@@ -79,6 +83,7 @@ void GuiApp::perform()
+         m->onPreInit(runMode);
+     }
+ 
++#ifndef MUE_CONFIGURATION_IS_APPWEB
+     SplashScreen* splashScreen = nullptr;
+     if (multiInstancesProvider()->isMainInstance()) {
+         splashScreen = new SplashScreen(SplashScreen::Default);
+@@ -100,6 +105,12 @@ void GuiApp::perform()
+     if (splashScreen) {
+         splashScreen->show();
+     }
++#else
++    struct SplashScreen {
++        void close() {}
++    };
++    SplashScreen* splashScreen = nullptr;
++#endif
+ 
+     // ====================================================
+     // Setup modules: onInit
+@@ -174,7 +185,9 @@ void GuiApp::perform()
+ 
+     QQmlApplicationEngine* engine = ioc()->resolve<muse::ui::IUiEngine>("app")->qmlAppEngine();
+ 
+-#if defined(Q_OS_WIN)
++#if defined(MUE_CONFIGURATION_IS_APPWEB)
++    const QString mainQmlFile = "/Main.qml";
++#elif defined(Q_OS_WIN)
+     const QString mainQmlFile = "/platform/win/Main.qml";
+ #elif defined(Q_OS_MACOS)
+     const QString mainQmlFile = "/platform/mac/Main.qml";
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index 2be3aab899..28599d2327 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -99,6 +99,14 @@ int main(int argc, char** argv)
+ 
+     qputenv("QT_STYLE_OVERRIDE", "Fusion");
+     qputenv("QML_DISABLE_DISK_CACHE", "true");
++    if (!qEnvironmentVariableIsSet("MU_QV4_GC_TIMELIMIT")) {
++        qputenv("QV4_GC_TIMELIMIT", "0");
++    }
++#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
++    if (!qEnvironmentVariableIsSet("QT_QUICK_FLICKABLE_WHEEL_DECELERATION")) {
++        qputenv("QT_QUICK_FLICKABLE_WHEEL_DECELERATION", "5000");
++    }
++#endif
+ #ifdef MUE_CONFIGURATION_IS_WASMCLI
+     qputenv("QT_QPA_PLATFORM", "headless");
+ #endif
+diff --git a/src/app/webapi_export.cpp b/src/app/webapi_export.cpp
+new file mode 100644
+index 0000000000..14c715a0d3
+--- /dev/null
++++ b/src/app/webapi_export.cpp
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#include <emscripten.h>
++#include "webbridge/webapi.h"
++
++using namespace mu::webbridge;
++
++extern "C" {
++EMSCRIPTEN_KEEPALIVE
++void load(const void* source, unsigned int len) { WebApi::instance()->load(source, len); }
++
++EMSCRIPTEN_KEEPALIVE
++void save() { WebApi::instance()->save(); }
++}
+diff --git a/src/appshell_web/CMakeLists.txt b/src/appshell_web/CMakeLists.txt
+new file mode 100644
+index 0000000000..8f71dac3a5
+--- /dev/null
++++ b/src/appshell_web/CMakeLists.txt
+@@ -0,0 +1,65 @@
++# SPDX-License-Identifier: GPL-3.0-only
++# MuseScore-Studio-CLA-applies
++#
++# MuseScore Studio
++# Music Composition & Notation
++#
++# Copyright (C) 2021 MuseScore Limited
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License version 3 as
++# published by the Free Software Foundation.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++declare_module(appshell)
++
++set(MODULE_QRC appshell.qrc)
++set(MODULE_QML_IMPORT ${CMAKE_CURRENT_LIST_DIR}/qml)
++
++set(MODULE_SRC
++    ${CMAKE_CURRENT_LIST_DIR}/appshellmodule.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/appshellmodule.h
++    ${CMAKE_CURRENT_LIST_DIR}/iappshellconfiguration.h
++    ${CMAKE_CURRENT_LIST_DIR}/appshelltypes.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationuiactions.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationuiactions.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/appshellconfiguration.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/appshellconfiguration.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationactioncontroller.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationactioncontroller.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/istartupscenario.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/startupscenario.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/startupscenario.h
++    ${CMAKE_CURRENT_LIST_DIR}/view/appmenumodel.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/view/appmenumodel.h
++    ${CMAKE_CURRENT_LIST_DIR}/view/notationpagemodel.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/view/notationpagemodel.h
++    ${CMAKE_CURRENT_LIST_DIR}/view/notationstatusbarmodel.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/view/notationstatusbarmodel.h
++    ${CMAKE_CURRENT_LIST_DIR}/view/navigableappmenumodel.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/view/navigableappmenumodel.h
++    )
++
++find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
++
++set(MODULE_LINK
++    muse::ui
++    muse::uicomponents
++    Qt6::GuiPrivate
++    )
++
++# we use QKeyMapper to fix https://github.com/musescore/MuseScore/issues/10181
++set(MODULE_INCLUDE_PRIVATE ${Qt6Gui_PRIVATE_INCLUDE_DIRS} )
++
++if (QT_SUPPORT)
++    list(APPEND MODULE_LINK Qt::Quick)
++endif()
++
++setup_module()
+diff --git a/src/appshell_web/appshell.qrc b/src/appshell_web/appshell.qrc
+new file mode 100644
+index 0000000000..e9dd544b8d
+--- /dev/null
++++ b/src/appshell_web/appshell.qrc
+@@ -0,0 +1,10 @@
++<RCC>
++    <qresource prefix="/">
++        <file>qml/AppWindow.qml</file>
++        <file>qml/Main.qml</file>
++        <file>qml/AppButtonBackground.qml</file>
++        <file>qml/AppMenuBar.qml</file>
++        <file>qml/NotationFrame.qml</file>
++        <file>qml/DevFrame.qml</file>
++    </qresource>
++</RCC>
+diff --git a/src/appshell_web/appshellmodule.cpp b/src/appshell_web/appshellmodule.cpp
+new file mode 100644
+index 0000000000..55c8847b44
+--- /dev/null
++++ b/src/appshell_web/appshellmodule.cpp
+@@ -0,0 +1,123 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "appshellmodule.h"
++
++#include <QQmlEngine>
++
++#include "modularity/ioc.h"
++
++#include "ui/iuiactionsregister.h"
++#include "ui/iinteractiveuriregister.h"
++
++#include "internal/applicationuiactions.h"
++#include "internal/applicationactioncontroller.h"
++#include "internal/appshellconfiguration.h"
++#include "internal/applicationactioncontroller.h"
++#include "internal/startupscenario.h"
++
++#include "view/notationpagemodel.h"
++#include "view/notationstatusbarmodel.h"
++#include "view/navigableappmenumodel.h"
++
++using namespace mu::appshell;
++using namespace muse;
++using namespace muse::modularity;
++using namespace muse::ui;
++using namespace muse::dock;
++
++static void appshell_init_qrc()
++{
++    Q_INIT_RESOURCE(appshell);
++}
++
++std::string AppShellModule::moduleName() const
++{
++    return "appshell";
++}
++
++void AppShellModule::registerExports()
++{
++    m_applicationActionController = std::make_shared<ApplicationActionController>(iocContext());
++    m_applicationUiActions = std::make_shared<ApplicationUiActions>(m_applicationActionController, iocContext());
++    m_appShellConfiguration = std::make_shared<AppShellConfiguration>(iocContext());
++
++    ioc()->registerExport<IAppShellConfiguration>(moduleName(), m_appShellConfiguration);
++    ioc()->registerExport<IStartupScenario>(moduleName(), new StartupScenario(iocContext()));
++}
++
++void AppShellModule::resolveImports()
++{
++    auto ar = ioc()->resolve<muse::ui::IUiActionsRegister>(moduleName());
++    if (ar) {
++        ar->reg(m_applicationUiActions);
++    }
++
++    auto ir = ioc()->resolve<IInteractiveUriRegister>(moduleName());
++    if (ir) {
++        ir->registerUri(Uri("musescore://notation"), ContainerMeta(ContainerType::PrimaryPage));
++        ir->registerUri(Uri("musescore://devtools"), ContainerMeta(ContainerType::PrimaryPage));
++    }
++}
++
++void AppShellModule::registerResources()
++{
++    appshell_init_qrc();
++}
++
++void AppShellModule::registerUiTypes()
++{
++    qmlRegisterType<NavigableAppMenuModel>("MuseScore.AppShell", 1, 0, "AppMenuModel");
++    qmlRegisterType<NotationPageModel>("MuseScore.AppShell", 1, 0, "NotationPageModel");
++    qmlRegisterType<NotationStatusBarModel>("MuseScore.AppShell", 1, 0, "NotationStatusBarModel");
++}
++
++void AppShellModule::onPreInit(const IApplication::RunMode& mode)
++{
++    if (mode == IApplication::RunMode::AudioPluginRegistration) {
++        return;
++    }
++
++    m_applicationActionController->preInit();
++}
++
++void AppShellModule::onInit(const IApplication::RunMode& mode)
++{
++    if (mode == IApplication::RunMode::AudioPluginRegistration) {
++        return;
++    }
++
++    m_appShellConfiguration->init();
++    m_applicationActionController->init();
++    m_applicationUiActions->init();
++}
++
++void AppShellModule::onAllInited(const IApplication::RunMode& mode)
++{
++    if (mode == IApplication::RunMode::AudioPluginRegistration) {
++        return;
++    }
++}
++
++void AppShellModule::onDeinit()
++{
++}
+diff --git a/src/appshell_web/appshellmodule.h b/src/appshell_web/appshellmodule.h
+new file mode 100644
+index 0000000000..ac51b9cec8
+--- /dev/null
++++ b/src/appshell_web/appshellmodule.h
+@@ -0,0 +1,58 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#ifndef MU_APPSHELL_APPSHELLMODULE_H
++#define MU_APPSHELL_APPSHELLMODULE_H
++
++#include <memory>
++
++#include "modularity/imodulesetup.h"
++
++namespace mu::appshell {
++class ApplicationActionController;
++class ApplicationUiActions;
++class AppShellConfiguration;
++class AppShellModule : public muse::modularity::IModuleSetup
++{
++public:
++
++    std::string moduleName() const override;
++
++    void registerExports() override;
++    void resolveImports() override;
++
++    void registerResources() override;
++    void registerUiTypes() override;
++
++    void onPreInit(const muse::IApplication::RunMode& mode) override;
++    void onInit(const muse::IApplication::RunMode& mode) override;
++    void onAllInited(const muse::IApplication::RunMode& mode) override;
++    void onDeinit() override;
++
++private:
++    std::shared_ptr<ApplicationActionController> m_applicationActionController;
++    std::shared_ptr<ApplicationUiActions> m_applicationUiActions;
++    std::shared_ptr<AppShellConfiguration> m_appShellConfiguration;
++};
++}
++
++#endif // MU_APPSHELL_APPSHELLMODULE_H
+diff --git a/src/appshell_web/appshelltypes.h b/src/appshell_web/appshelltypes.h
+new file mode 100644
+index 0000000000..9e5dec2ce6
+--- /dev/null
++++ b/src/appshell_web/appshelltypes.h
+@@ -0,0 +1,57 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#ifndef MU_APPSHELL_APPSHELLTYPES_H
++#define MU_APPSHELL_APPSHELLTYPES_H
++
++#include <QString>
++
++namespace mu::appshell {
++using DockName = QString;
++
++// Panels:
++static const DockName PALETTES_PANEL_NAME("palettesPanel");
++static const DockName LAYOUT_PANEL_NAME("instrumentsPanel"); // old name for backwards compatibility
++static const DockName INSPECTOR_PANEL_NAME("inspectorPanel");
++static const DockName SELECTION_FILTERS_PANEL_NAME("selectionFiltersPanel");
++static const DockName UNDO_HISTORY_PANEL_NAME("undoHistoryPanel");
++
++static const DockName NOTATION_NAVIGATOR_PANEL_NAME("notationNavigatorPanel");
++static const DockName NOTATION_BRAILLE_PANEL_NAME("notationBraillePanel");
++
++static const DockName MIXER_PANEL_NAME("mixerPanel");
++static const DockName PIANO_KEYBOARD_PANEL_NAME("pianoKeyboardPanel");
++static const DockName TIMELINE_PANEL_NAME("timelinePanel");
++static const DockName DRUMSET_PANEL_NAME("drumsetPanel");
++static const DockName PERCUSSION_PANEL_NAME("percussionPanel");
++
++// Toolbars:
++static const DockName NOTATION_TOOLBAR_NAME("notationToolBar");
++static const DockName UNDO_REDO_TOOLBAR_NAME("undoRedoToolBar");
++static const DockName NOTE_INPUT_BAR_NAME("noteInputBar");
++static const DockName PLAYBACK_TOOLBAR_NAME("playbackToolBar");
++
++// Other:
++static const DockName NOTATION_STATUSBAR_NAME("notationStatusBar");
++}
++
++#endif // MU_APPSHELL_APPSHELLTYPES_H
+diff --git a/src/appshell_web/iappshellconfiguration.h b/src/appshell_web/iappshellconfiguration.h
+new file mode 100644
+index 0000000000..52d04a50a3
+--- /dev/null
++++ b/src/appshell_web/iappshellconfiguration.h
+@@ -0,0 +1,45 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_IAPPSHELLCONFIGURATION_H
++#define MU_APPSHELL_IAPPSHELLCONFIGURATION_H
++
++#include "modularity/imoduleinterface.h"
++#include "async/notification.h"
++
++namespace mu::appshell {
++class IAppShellConfiguration : MODULE_EXPORT_INTERFACE
++{
++    INTERFACE_ID(IAppshellConfiguration)
++
++public:
++    virtual ~IAppShellConfiguration() = default;
++
++    virtual std::string museScoreVersion() const = 0;
++    virtual std::string museScoreRevision() const = 0;
++
++    virtual bool isNotationNavigatorVisible() const = 0;
++    virtual void setIsNotationNavigatorVisible(bool visible) const = 0;
++    virtual muse::async::Notification isNotationNavigatorVisibleChanged() const = 0;
++};
++}
++
++#endif // MU_APPSHELL_IAPPSHELLCONFIGURATION_H
+diff --git a/src/appshell_web/internal/applicationactioncontroller.cpp b/src/appshell_web/internal/applicationactioncontroller.cpp
+new file mode 100644
+index 0000000000..c82cb5db61
+--- /dev/null
++++ b/src/appshell_web/internal/applicationactioncontroller.cpp
+@@ -0,0 +1,36 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "applicationactioncontroller.h"
++
++#include "log.h"
++
++using namespace mu::appshell;
++using namespace muse;
++using namespace muse::actions;
++
++void ApplicationActionController::preInit()
++{
++}
++
++void ApplicationActionController::init()
++{
++}
+diff --git a/src/appshell_web/internal/applicationactioncontroller.h b/src/appshell_web/internal/applicationactioncontroller.h
+new file mode 100644
+index 0000000000..a4df7835a5
+--- /dev/null
++++ b/src/appshell_web/internal/applicationactioncontroller.h
+@@ -0,0 +1,49 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_APPLICATIONCONTROLLER_H
++#define MU_APPSHELL_APPLICATIONCONTROLLER_H
++
++#include <QObject>
++
++#include "actions/actionable.h"
++#include "async/asyncable.h"
++
++#include "modularity/ioc.h"
++#include "actions/iactionsdispatcher.h"
++
++namespace mu::appshell {
++class ApplicationActionController : public QObject, public muse::Injectable, public muse::actions::Actionable, public muse::async::Asyncable
++{
++    muse::Inject<muse::actions::IActionsDispatcher> dispatcher = { this };
++
++public:
++    ApplicationActionController(const muse::modularity::ContextPtr& iocCtx)
++        : muse::Injectable(iocCtx) {}
++
++    void preInit();
++    void init();
++
++private:
++};
++}
++
++#endif // MU_APPSHELL_APPLICATIONCONTROLLER_H
+diff --git a/src/appshell_web/internal/applicationuiactions.cpp b/src/appshell_web/internal/applicationuiactions.cpp
+new file mode 100644
+index 0000000000..8dfcb9718e
+--- /dev/null
++++ b/src/appshell_web/internal/applicationuiactions.cpp
+@@ -0,0 +1,273 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "applicationuiactions.h"
++
++#include "ui/view/iconcodes.h"
++#include "context/uicontext.h"
++#include "context/shortcutcontext.h"
++
++#include "dockwindow/idockwindow.h"
++#include "async/notification.h"
++
++#include "log.h"
++
++using namespace muse;
++using namespace mu::appshell;
++using namespace muse::ui;
++using namespace muse::actions;
++using namespace muse::dock;
++
++static const ActionCode TOGGLE_NAVIGATOR_ACTION_CODE("toggle-navigator");
++static const ActionCode TOGGLE_BRAILLE_ACTION_CODE("toggle-braille-panel");
++static const ActionCode TOGGLE_PERCUSSION_PANEL_ACTION_CODE("toggle-percussion-panel");
++
++const UiActionList ApplicationUiActions::m_actions = {
++    // Toolbars
++    UiAction("toggle-transport",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_NOTATION_OPENED,
++             TranslatableString("action", "&Playback controls"),
++             TranslatableString("action", "Show/hide playback controls"),
++             Checkable::Yes
++             ),
++    UiAction("toggle-noteinput",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "&Note input"),
++             TranslatableString("action", "Show/hide note input toolbar"),
++             Checkable::Yes
++             ),
++
++    // Vertical panels
++    UiAction("toggle-palettes",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "&Palettes"),
++             TranslatableString("action", "Show/hide palettes"),
++             Checkable::Yes
++             ),
++    UiAction("toggle-instruments",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "&Layout"),
++             TranslatableString("action", "Show/hide layout panel"),
++             Checkable::Yes
++             ),
++    UiAction("inspector",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Propert&ies"),
++             TranslatableString("action", "Show/hide properties"),
++             Checkable::Yes
++             ),
++    UiAction("toggle-selection-filter",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_NOTATION_OPENED,
++             TranslatableString("action", "Se&lection filter"),
++             TranslatableString("action", "Show/hide selection filter"),
++             Checkable::Yes
++             ),
++    UiAction("toggle-undo-history-panel",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_NOTATION_OPENED,
++             TranslatableString("action", "&History"),
++             TranslatableString("action", "Show/hide undo history"),
++             Checkable::Yes
++             ),
++
++    // Navigator
++    UiAction(TOGGLE_NAVIGATOR_ACTION_CODE,
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "&Navigator"),
++             TranslatableString("action", "Show/hide navigator"),
++             Checkable::Yes
++             ),
++
++    // Braille panel
++    UiAction(TOGGLE_BRAILLE_ACTION_CODE,
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "&Braille"),
++             TranslatableString("action", "Show/hide braille panel"),
++             Checkable::Yes
++             ),
++
++    // Horizontal panels
++    UiAction("toggle-timeline",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Tim&eline"),
++             TranslatableString("action", "Show/hide timeline"),
++             Checkable::Yes
++             ),
++    UiAction("toggle-mixer",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Mixer"),
++             TranslatableString("action", "Show/hide mixer"),
++             IconCode::Code::MIXER,
++             Checkable::Yes
++             ),
++    UiAction("toggle-piano-keyboard",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Piano &keyboard"),
++             TranslatableString("action", "Show/hide piano keyboard"),
++             Checkable::Yes
++             ),
++    UiAction(TOGGLE_PERCUSSION_PANEL_ACTION_CODE,
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_NOTATION_OPENED,
++             TranslatableString("action", "Percussion"),
++             TranslatableString("action", "Show/hide percussion panel"),
++             Checkable::Yes
++             ),
++    UiAction("toggle-scorecmp-tool",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_NOTATION_OPENED,
++             TranslatableString("action", "Score comparison tool"),
++             Checkable::Yes
++             ),
++
++    // Status bar
++    UiAction("toggle-statusbar",
++             mu::context::UiCtxProjectOpened,
++             mu::context::CTX_NOTATION_OPENED,
++             TranslatableString("action", "&Status bar"),
++             TranslatableString("action", "Show/hide status bar"),
++             Checkable::Yes
++             )
++};
++
++ApplicationUiActions::ApplicationUiActions(std::shared_ptr<ApplicationActionController> controller, const modularity::ContextPtr& iocCtx)
++    : muse::Injectable(iocCtx), m_controller(controller)
++{
++}
++
++void ApplicationUiActions::init()
++{
++    configuration()->isNotationNavigatorVisibleChanged().onNotify(this, [this]() {
++        m_actionCheckedChanged.send({ TOGGLE_NAVIGATOR_ACTION_CODE });
++    });
++
++    brailleConfiguration()->braillePanelEnabledChanged().onNotify(this, [this]() {
++        m_actionCheckedChanged.send({ TOGGLE_BRAILLE_ACTION_CODE });
++    });
++
++    notationConfiguration()->useNewPercussionPanelChanged().onNotify(this, [this]() {
++        m_actionEnabledChanged.send({ TOGGLE_PERCUSSION_PANEL_ACTION_CODE });
++    });
++}
++
++void ApplicationUiActions::listenOpenedDocksChanged(IDockWindow* window)
++{
++    if (!window) {
++        return;
++    }
++
++    window->docksOpenStatusChanged().onReceive(this, [this](const QStringList& dockNames) {
++        ActionCodeList actions;
++
++        for (const ActionCode& toggleDockAction : toggleDockActions().keys()) {
++            const DockName& dockName = toggleDockActions()[toggleDockAction];
++
++            if (dockNames.contains(dockName)) {
++                actions.push_back(toggleDockAction);
++            }
++        }
++
++        if (!actions.empty()) {
++            m_actionCheckedChanged.send(actions);
++        }
++    });
++}
++
++const muse::ui::UiActionList& ApplicationUiActions::actionsList() const
++{
++    return m_actions;
++}
++
++bool ApplicationUiActions::actionEnabled(const UiAction& act) const
++{
++    if (act.code == TOGGLE_PERCUSSION_PANEL_ACTION_CODE) {
++        return notationConfiguration()->useNewPercussionPanel();
++    }
++
++    return m_controller->canReceiveAction(act.code);
++}
++
++bool ApplicationUiActions::actionChecked(const UiAction& act) const
++{
++    QMap<ActionCode, DockName> toggleDockActions = ApplicationUiActions::toggleDockActions();
++    DockName dockName = toggleDockActions.value(act.code, DockName());
++
++    if (dockName.isEmpty()) {
++        return false;
++    }
++
++    if (dockName == NOTATION_NAVIGATOR_PANEL_NAME) {
++        return configuration()->isNotationNavigatorVisible();
++    }
++
++    if (dockName == NOTATION_BRAILLE_PANEL_NAME) {
++        return brailleConfiguration()->braillePanelEnabled();
++    }
++
++    return false;
++}
++
++muse::async::Channel<ActionCodeList> ApplicationUiActions::actionEnabledChanged() const
++{
++    return m_actionEnabledChanged;
++}
++
++muse::async::Channel<ActionCodeList> ApplicationUiActions::actionCheckedChanged() const
++{
++    return m_actionCheckedChanged;
++}
++
++const QMap<ActionCode, DockName>& ApplicationUiActions::toggleDockActions()
++{
++    static const QMap<ActionCode, DockName> actionsMap {
++        { "toggle-transport", PLAYBACK_TOOLBAR_NAME },
++        { "toggle-noteinput", NOTE_INPUT_BAR_NAME },
++
++        { "toggle-palettes", PALETTES_PANEL_NAME },
++        { "toggle-instruments", LAYOUT_PANEL_NAME },
++        { "inspector", INSPECTOR_PANEL_NAME },
++        { "toggle-selection-filter", SELECTION_FILTERS_PANEL_NAME },
++        { "toggle-undo-history-panel", UNDO_HISTORY_PANEL_NAME },
++
++        { TOGGLE_NAVIGATOR_ACTION_CODE, NOTATION_NAVIGATOR_PANEL_NAME },
++        { TOGGLE_BRAILLE_ACTION_CODE, NOTATION_BRAILLE_PANEL_NAME },
++
++        { "toggle-timeline", TIMELINE_PANEL_NAME },
++        { "toggle-mixer", MIXER_PANEL_NAME },
++        { "toggle-piano-keyboard", PIANO_KEYBOARD_PANEL_NAME },
++        { TOGGLE_PERCUSSION_PANEL_ACTION_CODE, PERCUSSION_PANEL_NAME },
++
++        { "toggle-statusbar", NOTATION_STATUSBAR_NAME },
++    };
++
++    return actionsMap;
++}
+diff --git a/src/appshell_web/internal/applicationuiactions.h b/src/appshell_web/internal/applicationuiactions.h
+new file mode 100644
+index 0000000000..f2c2c1fff5
+--- /dev/null
++++ b/src/appshell_web/internal/applicationuiactions.h
+@@ -0,0 +1,74 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_APPLICATIONUIACTIONS_H
++#define MU_APPSHELL_APPLICATIONUIACTIONS_H
++
++#include "ui/iuiactionsmodule.h"
++
++#include "global/async/asyncable.h"
++
++#include "modularity/ioc.h"
++#include "ui/imainwindow.h"
++#include "braille/ibrailleconfiguration.h"
++#include "notation/inotationconfiguration.h"
++#include "dockwindow/idockwindowprovider.h"
++#include "../iappshellconfiguration.h"
++
++#include "../appshelltypes.h"
++#include "applicationactioncontroller.h"
++
++namespace mu::appshell {
++class ApplicationUiActions : public muse::ui::IUiActionsModule, public muse::Injectable, public muse::async::Asyncable
++{
++    muse::Inject<muse::ui::IMainWindow> mainWindow = { this };
++    muse::Inject<muse::dock::IDockWindowProvider> dockWindowProvider = { this };
++    muse::Inject<IAppShellConfiguration> configuration = { this };
++    muse::Inject<braille::IBrailleConfiguration> brailleConfiguration = { this };
++    muse::Inject<mu::notation::INotationConfiguration> notationConfiguration = { this };
++
++public:
++    ApplicationUiActions(std::shared_ptr<ApplicationActionController> controller, const muse::modularity::ContextPtr& iocCtx);
++
++    void init();
++
++    const muse::ui::UiActionList& actionsList() const override;
++
++    bool actionEnabled(const muse::ui::UiAction& act) const override;
++    muse::async::Channel<muse::actions::ActionCodeList> actionEnabledChanged() const override;
++
++    bool actionChecked(const muse::ui::UiAction& act) const override;
++    muse::async::Channel<muse::actions::ActionCodeList> actionCheckedChanged() const override;
++
++    static const QMap<muse::actions::ActionCode, DockName>& toggleDockActions();
++
++private:
++    void listenOpenedDocksChanged(muse::dock::IDockWindow* window);
++
++    static const muse::ui::UiActionList m_actions;
++
++    std::shared_ptr<ApplicationActionController> m_controller;
++    muse::async::Channel<muse::actions::ActionCodeList> m_actionEnabledChanged;
++    muse::async::Channel<muse::actions::ActionCodeList> m_actionCheckedChanged;
++};
++}
++
++#endif // MU_APPSHELL_APPLICATIONUIACTIONS_H
+diff --git a/src/appshell_web/internal/appshellconfiguration.cpp b/src/appshell_web/internal/appshellconfiguration.cpp
+new file mode 100644
+index 0000000000..ea87b3e31e
+--- /dev/null
++++ b/src/appshell_web/internal/appshellconfiguration.cpp
+@@ -0,0 +1,69 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "appshellconfiguration.h"
++
++#include <QJsonArray>
++#include <QJsonDocument>
++
++#include "settings.h"
++
++#include "multiinstances/resourcelockguard.h"
++
++#include "log.h"
++
++using namespace muse;
++using namespace mu;
++using namespace mu::appshell;
++using namespace mu::notation;
++
++static const std::string module_name("appshell");
++
++static const QString NOTATION_NAVIGATOR_VISIBLE_KEY("showNavigator");
++
++void AppShellConfiguration::init()
++{
++}
++
++std::string AppShellConfiguration::museScoreVersion() const
++{
++    return String(application()->version().toString() + u"." + application()->build()).toStdString();
++}
++
++std::string AppShellConfiguration::museScoreRevision() const
++{
++    return application()->revision().toStdString();
++}
++
++bool AppShellConfiguration::isNotationNavigatorVisible() const
++{
++    return uiConfiguration()->isVisible(NOTATION_NAVIGATOR_VISIBLE_KEY, false);
++}
++
++void AppShellConfiguration::setIsNotationNavigatorVisible(bool visible) const
++{
++    uiConfiguration()->setIsVisible(NOTATION_NAVIGATOR_VISIBLE_KEY, visible);
++}
++
++muse::async::Notification AppShellConfiguration::isNotationNavigatorVisibleChanged() const
++{
++    return uiConfiguration()->isVisibleChanged(NOTATION_NAVIGATOR_VISIBLE_KEY);
++}
+diff --git a/src/appshell_web/internal/appshellconfiguration.h b/src/appshell_web/internal/appshellconfiguration.h
+new file mode 100644
+index 0000000000..dbe0f4885a
+--- /dev/null
++++ b/src/appshell_web/internal/appshellconfiguration.h
+@@ -0,0 +1,56 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_APPSHELLCONFIGURATION_H
++#define MU_APPSHELL_APPSHELLCONFIGURATION_H
++
++#include "iappshellconfiguration.h"
++
++#include "async/asyncable.h"
++
++#include "modularity/ioc.h"
++#include "global/iapplication.h"
++#include "ui/iuiconfiguration.h"
++
++namespace mu::appshell {
++class AppShellConfiguration : public IAppShellConfiguration, public muse::Injectable, public muse::async::Asyncable
++{
++    muse::Inject<muse::IApplication> application = { this };
++    muse::Inject<muse::ui::IUiConfiguration> uiConfiguration = { this };
++
++public:
++    AppShellConfiguration(const muse::modularity::ContextPtr& iocCtx)
++        : muse::Injectable(iocCtx) {}
++
++    void init();
++
++    std::string museScoreVersion() const override;
++    std::string museScoreRevision() const override;
++
++    bool isNotationNavigatorVisible() const override;
++    void setIsNotationNavigatorVisible(bool visible) const override;
++    muse::async::Notification isNotationNavigatorVisibleChanged() const override;
++
++private:
++};
++}
++
++#endif // MU_APPSHELL_APPSHELLCONFIGURATION_H
+diff --git a/src/appshell_web/internal/istartupscenario.h b/src/appshell_web/internal/istartupscenario.h
+new file mode 100644
+index 0000000000..14febfb49d
+--- /dev/null
++++ b/src/appshell_web/internal/istartupscenario.h
+@@ -0,0 +1,50 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_ISTARTUPSCENARIO_H
++#define MU_APPSHELL_ISTARTUPSCENARIO_H
++
++#include "modularity/imoduleinterface.h"
++
++#include "project/types/projecttypes.h"
++
++namespace mu::appshell {
++class IStartupScenario : MODULE_EXPORT_INTERFACE
++{
++    INTERFACE_ID(IStartupScenario)
++
++public:
++    virtual ~IStartupScenario() = default;
++
++    virtual void setStartupType(const std::optional<std::string>& type) = 0;
++
++    virtual bool isStartWithNewFileAsSecondaryInstance() const = 0;
++
++    virtual const project::ProjectFile& startupScoreFile() const = 0;
++    virtual void setStartupScoreFile(const std::optional<project::ProjectFile>& file) = 0;
++
++    virtual void runOnSplashScreen() = 0;
++    virtual void runAfterSplashScreen() = 0;
++    virtual bool startupCompleted() const = 0;
++};
++}
++
++#endif // MU_APPSHELL_ISTARTUPSCENARIO_H
+diff --git a/src/appshell_web/internal/startupscenario.cpp b/src/appshell_web/internal/startupscenario.cpp
+new file mode 100644
+index 0000000000..edcdb8e4b0
+--- /dev/null
++++ b/src/appshell_web/internal/startupscenario.cpp
+@@ -0,0 +1,63 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2025 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "startupscenario.h"
++
++#include "log.h"
++
++using namespace muse;
++using namespace mu::appshell;
++
++void StartupScenario::setStartupType(const std::optional<std::string>& /*type*/)
++{
++    NOT_IMPLEMENTED;
++}
++
++bool StartupScenario::isStartWithNewFileAsSecondaryInstance() const
++{
++    return false;
++}
++
++const mu::project::ProjectFile& StartupScenario::startupScoreFile() const
++{
++    static mu::project::ProjectFile file;
++    return file;
++}
++
++void StartupScenario::setStartupScoreFile(const std::optional<project::ProjectFile>& /*file*/)
++{
++    NOT_IMPLEMENTED;
++}
++
++void StartupScenario::runOnSplashScreen()
++{
++}
++
++void StartupScenario::runAfterSplashScreen()
++{
++    interactive()->open("musescore://notation");
++    m_startupCompleted = true;
++}
++
++bool StartupScenario::startupCompleted() const
++{
++    return m_startupCompleted;
++}
+diff --git a/src/appshell_web/internal/startupscenario.h b/src/appshell_web/internal/startupscenario.h
+new file mode 100644
+index 0000000000..1377734ba0
+--- /dev/null
++++ b/src/appshell_web/internal/startupscenario.h
+@@ -0,0 +1,53 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2025 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#pragma once
++
++#include "istartupscenario.h"
++
++#include "global/modularity/ioc.h"
++#include "global/iinteractive.h"
++
++namespace mu::appshell {
++class StartupScenario : public IStartupScenario, public muse::Injectable, public muse::async::Asyncable
++{
++    muse::Inject<muse::IInteractive> interactive = { this };
++
++public:
++    StartupScenario(const muse::modularity::ContextPtr& iocCtx)
++        : muse::Injectable(iocCtx) {}
++
++    void setStartupType(const std::optional<std::string>& type) override;
++
++    bool isStartWithNewFileAsSecondaryInstance() const override;
++
++    const project::ProjectFile& startupScoreFile() const override;
++    void setStartupScoreFile(const std::optional<project::ProjectFile>& file) override;
++
++    void runOnSplashScreen() override;
++    void runAfterSplashScreen() override;
++    bool startupCompleted() const override;
++
++private:
++
++    bool m_startupCompleted = false;
++};
++}
+diff --git a/src/appshell_web/qml/AppButtonBackground.qml b/src/appshell_web/qml/AppButtonBackground.qml
+new file mode 100644
+index 0000000000..90590467c3
+--- /dev/null
++++ b/src/appshell_web/qml/AppButtonBackground.qml
+@@ -0,0 +1,76 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++import QtQuick 2.15
++
++import Muse.Ui 1.0
++import Muse.UiComponents 1.0
++
++Rectangle {
++    id: root
++
++    property bool highlight: false
++
++    required property MouseArea mouseArea
++
++    color: "transparent"
++
++    border.width: ui.theme.borderWidth
++    border.color: ui.theme.strokeColor
++
++    Rectangle {
++        id: focusBorder
++
++        anchors.fill: parent
++
++        visible: root.highlight
++
++        color: "transparent"
++
++        border.color: ui.theme.fontPrimaryColor
++        border.width: ui.theme.navCtrlBorderWidth
++        radius: Number(parent.radius) > 0 ? parent.radius : 0
++    }
++
++    states: [
++        State {
++            name: "PRESSED"
++            when: root.mouseArea.pressed
++
++            PropertyChanges {
++                target: root
++                color: ui.theme.buttonColor
++                opacity: 1
++            }
++        },
++
++        State {
++            name: "HOVERED"
++            when: root.mouseArea.containsMouse && !root.mouseArea.pressed
++
++            PropertyChanges {
++                target: root
++                color: ui.theme.buttonColor
++                opacity: 0.5
++            }
++        }
++    ]
++}
+diff --git a/src/appshell_web/qml/AppMenuBar.qml b/src/appshell_web/qml/AppMenuBar.qml
+new file mode 100644
+index 0000000000..299205395d
+--- /dev/null
++++ b/src/appshell_web/qml/AppMenuBar.qml
+@@ -0,0 +1,225 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++import QtQuick 2.15
++
++import Muse.Ui 1.0
++import Muse.UiComponents 1.0
++import MuseScore.AppShell 1.0
++
++ListView {
++    id: root
++
++    height: Math.max(1,contentItem.childrenRect.height)
++    width: contentWidth
++
++    property alias appWindow: appMenuModel.appWindow
++
++    orientation: Qt.Horizontal
++
++    interactive: false
++
++    model: appMenuModel
++
++    function openedArea(menuLoader) {
++        if (menuLoader.isMenuOpened) {
++            if (menuLoader.menu.subMenuLoader && menuLoader.menu.subMenuLoader.isMenuOpened)
++                return openedArea(menuLoader.menu.subMenuLoader)
++            return Qt.rect(menuLoader.menu.x, menuLoader.menu.y, menuLoader.menu.width, menuLoader.menu.height)
++        }
++        return Qt.rect(0, 0, 0, 0)
++    }
++
++    AppMenuModel {
++        id: appMenuModel
++
++        appMenuAreaRect: Qt.rect(root.x, root.y, root.width, root.height)
++        openedMenuAreaRect: openedArea(menuLoader)
++
++        onOpenMenuRequested: function(menuId) {
++            prv.openMenu(menuId)
++        }
++
++        onCloseOpenedMenuRequested: {
++            menuLoader.close()
++        }
++    }
++
++    AccessibleItem {
++        id: panelAccessibleInfo
++
++        visualItem: root
++        role: MUAccessible.Panel
++        name: qsTrc("appshell", "Application menu")
++    }
++
++    Component.onCompleted: {
++        appMenuModel.load()
++    }
++
++    QtObject {
++        id: prv
++
++        property var openedMenu: null
++        property bool needRestoreNavigationAfterClose: false
++        property string lastOpenedMenuId: ""
++
++        function openMenu(menuId, byHover) {
++            for (var i = 0; i < root.count; ++i) {
++                var item = root.itemAtIndex(i)
++                if (Boolean(item) && item.menuId === menuId) {
++                    needRestoreNavigationAfterClose = true
++                    lastOpenedMenuId = menuId
++
++                    if (!byHover) {
++                        if (menuLoader.isMenuOpened && menuLoader.parent === item) {
++                            menuLoader.close()
++                            return
++                        }
++                    }
++
++                    menuLoader.menuId = menuId
++                    menuLoader.parent = item
++                    menuLoader.accessibleName = item.title
++
++                    Qt.callLater(menuLoader.open, item.item.subitems)
++
++                    return
++                }
++            }
++        }
++
++        function hasNavigatedItem() {
++            return appMenuModel.highlightedMenuId !== ""
++        }
++    }
++
++    delegate: FlatButton {
++        id: radioButtonDelegate
++
++        required property var item
++        required property int index
++        property string menuId: Boolean(item) ? item.id : ""
++        property string title: Boolean(item) ? item.title : ""
++        property string titleWithMnemonicUnderline: Boolean(item) ? item.titleWithMnemonicUnderline : ""
++
++        property bool isMenuOpened: menuLoader.isMenuOpened && menuLoader.parent === this
++        property bool highlight: appMenuModel.highlightedMenuId === menuId
++
++        property int viewIndex: index
++
++        buttonType: FlatButton.TextOnly
++        isNarrow: true
++        margins: 8
++        drawFocusBorderInsideRect: true
++
++        transparent: !isMenuOpened
++        accentButton: isMenuOpened
++
++        navigation.accessible.ignored: true
++
++        AccessibleItem {
++            id: accessibleInfo
++
++            accessibleParent: panelAccessibleInfo
++            visualItem: radioButtonDelegate
++            role: MUAccessible.Button
++            name: radioButtonDelegate.title
++
++            property bool active: radioButtonDelegate.highlight && !radioButtonDelegate.isMenuOpened
++            onActiveChanged: {
++                if (active) {
++                    forceActiveFocus()
++                    accessibleInfo.readInfo()
++                } else {
++                    accessibleInfo.resetFocus()
++                }
++            }
++
++            function readInfo() {
++                accessibleInfo.ignored = false
++                accessibleInfo.focused = true
++            }
++
++            function resetFocus() {
++                accessibleInfo.focused = false
++                accessibleInfo.ignored = true
++            }
++        }
++
++        contentItem: StyledTextLabel {
++            id: textLabel
++
++            text: appMenuModel.isNavigationStarted ? radioButtonDelegate.titleWithMnemonicUnderline : radioButtonDelegate.title
++            textFormat: Text.RichText
++            font: ui.theme.defaultFont
++        }
++
++        backgroundItem: AppButtonBackground {
++            mouseArea: radioButtonDelegate.mouseArea
++
++            highlight: radioButtonDelegate.highlight
++
++            color: radioButtonDelegate.normalColor
++        }
++
++        mouseArea.onHoveredChanged: {
++            if (!mouseArea.containsMouse) {
++                return
++            }
++
++            if (menuLoader.isMenuOpened && menuLoader.parent !== this) {
++                appMenuModel.openMenu(radioButtonDelegate.menuId, true)
++            }
++        }
++
++        onClicked: {
++            appMenuModel.openMenu(radioButtonDelegate.menuId, false)
++        }
++    }
++
++    StyledMenuLoader {
++        id: menuLoader
++
++        property string menuId: ""
++        property bool hasSiblingMenus: true
++
++        onHandleMenuItem: function(itemId) {
++            Qt.callLater(appMenuModel.handleMenuItem, itemId)
++        }
++
++        onOpenPrevMenu: {
++            appMenuModel.openPrevMenu()
++        }
++
++        onOpenNextMenu: {
++            appMenuModel.openNextMenu()
++        }
++
++        onOpened: {
++            appMenuModel.openedMenuId = menuLoader.menuId
++        }
++
++        onClosed: {
++            appMenuModel.openedMenuId = ""
++        }
++    }
++}
+diff --git a/src/appshell_web/qml/AppWindow.qml b/src/appshell_web/qml/AppWindow.qml
+new file mode 100644
+index 0000000000..d178f45016
+--- /dev/null
++++ b/src/appshell_web/qml/AppWindow.qml
+@@ -0,0 +1,73 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++import QtQuick 2.15
++import QtQuick.Controls 2.15
++
++import Muse.Ui 1.0
++import Muse.Shortcuts 1.0
++import MuseScore.AppShell 1.0
++
++import Muse.Tours 1.0
++
++ApplicationWindow {
++    id: root
++
++    default property alias windowContent: windowContentItem.data
++
++    objectName: "ApplicationWindow"
++
++    width: 1150
++    height: 800
++
++    minimumWidth: 1050
++    minimumHeight: 500
++
++    visible: false
++
++    color: ui.theme.backgroundPrimaryColor
++
++    Component.onCompleted: {
++        ui.rootItem = root.contentItem
++    }
++
++
++    MainWindowBridge {
++        id: bridge
++
++        window: root
++    }
++
++    GraphicsTestObject {}
++
++    ToolTipProvider { }
++
++    Shortcuts { }
++
++    Item {
++        id: windowContentItem
++        anchors.fill: parent
++    }
++
++    function showMinimizedWithSavePreviousState() {
++        bridge.showMinimizedWithSavePreviousState()
++    }
++}
+diff --git a/src/appshell_web/qml/DevFrame.qml b/src/appshell_web/qml/DevFrame.qml
+new file mode 100644
+index 0000000000..ddc2549c35
+--- /dev/null
++++ b/src/appshell_web/qml/DevFrame.qml
+@@ -0,0 +1,71 @@
++// import QtQuick
++
++// Item {
++//     width: 200; height: 200
++
++//     Rectangle {
++//         anchors.centerIn: parent
++//         width: text.implicitWidth + 20; height: text.implicitHeight + 10
++//         color: "green"
++//         radius: 5
++
++//         Drag.dragType: Drag.Automatic
++//         Drag.supportedActions: Qt.CopyAction
++//         Drag.mimeData: {
++//             "text/plain": "Copied text"
++//         }
++
++//         Text {
++//             id: text
++//             anchors.centerIn: parent
++//             text: "Drag me"
++//         }
++
++//         DragHandler {
++//             id: dragHandler
++//             onActiveChanged:
++//                 if (active) {
++//                     parent.grabToImage(function(result) {
++//                         parent.Drag.imageSource = result.url
++//                         parent.Drag.active = true
++//                     }, Qt.size(50, 50))
++//                 } else {
++//                     parent.Drag.active = false
++//                 }
++//         }
++//     }
++// }
++
++
++import QtQuick
++
++Item {
++    width: 200; height: 200
++
++    DropArea {
++        x: 75; y: 75
++        width: 50; height: 50
++
++        Rectangle {
++            anchors.fill: parent
++            color: parent.containsDrag ? "green" : "grey"
++        }
++    }
++
++    Rectangle {
++        x: 10; y: 10
++        width: 20; height: 20
++        color: "red"
++
++        Drag.active: dragArea.drag.active
++        Drag.hotSpot.x: 10
++        Drag.hotSpot.y: 10
++
++        MouseArea {
++            id: dragArea
++            anchors.fill: parent
++
++            drag.target: parent
++        }
++    }
++}
+diff --git a/src/appshell_web/qml/Main.qml b/src/appshell_web/qml/Main.qml
+new file mode 100644
+index 0000000000..4e79bca8c4
+--- /dev/null
++++ b/src/appshell_web/qml/Main.qml
+@@ -0,0 +1,91 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++import QtQuick
++import QtQuick.Controls
++import QtQuick.Layouts
++
++import Muse.Ui 1.0
++import Muse.UiComponents 1.0
++
++import MuseScore.AppShell 1.0
++
++AppWindow {
++    id: root
++
++    flags: Qt.FramelessWindowHint
++
++    InteractiveProvider {
++        id: interactiveProvider
++        topParent: root
++
++        onRequestedDockPage: function(uri, params) {
++            Qt.callLater(interactiveProvider.onPageOpened)
++        }
++    }
++
++    AppMenuBar {
++        id: appMenuBar
++        anchors.top: parent.top
++        anchors.left: parent.left
++        anchors.right: parent.right
++    }
++
++    Item {
++        id: contentItem
++        anchors.top: appMenuBar.bottom
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.bottom: parent.bottom
++
++        StyledTabBar {
++            id: bar
++            anchors.left: parent.left
++            anchors.right: parent.right
++            anchors.margins: 16
++
++            StyledTabButton {
++                text: "Notation"
++            }
++            StyledTabButton {
++                text: "Dev"
++            }
++        }
++
++        StackLayout {
++            anchors.top: bar.bottom
++            anchors.topMargin: 8
++            anchors.bottom: parent.bottom
++            anchors.left: parent.left
++            anchors.right: parent.right
++            currentIndex: bar.currentIndex
++
++            NotationFrame {
++
++            }
++
++            DevFrame {
++
++            }
++
++        }
++    }
++}
+diff --git a/src/appshell_web/qml/NotationFrame.qml b/src/appshell_web/qml/NotationFrame.qml
+new file mode 100644
+index 0000000000..2b5a9716ea
+--- /dev/null
++++ b/src/appshell_web/qml/NotationFrame.qml
+@@ -0,0 +1,108 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2025 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++import QtQuick
++import QtQuick.Controls
++import QtQuick.Layouts
++
++import Muse.Ui 1.0
++import Muse.UiComponents 1.0
++
++import MuseScore.NotationScene 1.0
++import MuseScore.Palette 1.0
++import MuseScore.InstrumentsScene 1.0
++import MuseScore.Inspector 1.0
++
++Item {
++
++    Item {
++        id: toolbars
++
++        anchors.left: parent.left
++        anchors.right: parent.right
++        height: notToolBar.height
++
++        NoteInputBar {
++            id: notToolBar
++        }
++    }
++
++    Item {
++        id: leftPanel
++        anchors.top: toolbars.bottom
++        anchors.bottom: parent.bottom
++        anchors.left: parent.left
++        width: 300
++
++        StyledTabBar {
++            id: bar
++            anchors.left: parent.left
++            anchors.right: parent.right
++            anchors.margins: 16
++
++            StyledTabButton {
++                text: qsTrc("appshell", "Palettes")
++            }
++            StyledTabButton {
++                text: qsTrc("appshell", "Layout")
++            }
++            StyledTabButton {
++                text:  qsTrc("appshell", "Properties")
++            }
++        }
++
++        StackLayout {
++            anchors.top: bar.bottom
++            anchors.topMargin: 8
++            anchors.bottom: parent.bottom
++            anchors.left: parent.left
++            anchors.right: parent.right
++            currentIndex: bar.currentIndex
++
++            PalettesPanel {
++
++            }
++
++            LayoutPanel {
++
++            }
++
++            InspectorForm {
++                notationView: notationView.paintView
++            }
++        }
++    }
++
++    NotationView {
++        id: notationView
++        name: "MainNotationView"
++
++        anchors.top: toolbars.bottom
++        anchors.left: leftPanel.right
++        anchors.right: parent.right
++        anchors.bottom: parent.bottom
++
++        isNavigatorVisible: false
++        isBraillePanelVisible: false
++        isMainView: true
++    }
++
++}
+diff --git a/src/appshell_web/view/appmenumodel.cpp b/src/appshell_web/view/appmenumodel.cpp
+new file mode 100644
+index 0000000000..8e559fe04e
+--- /dev/null
++++ b/src/appshell_web/view/appmenumodel.cpp
+@@ -0,0 +1,461 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "appmenumodel.h"
++
++#include "types/translatablestring.h"
++
++#include "muse_framework_config.h"
++
++#ifdef MUSE_MODULE_WORKSPACE
++#include "workspace/view/workspacesmenumodel.h"
++#endif
++
++#include "log.h"
++
++using namespace muse;
++using namespace mu::appshell;
++using namespace muse::ui;
++using namespace muse::uicomponents;
++using namespace mu::project;
++using namespace muse::workspace;
++using namespace muse::actions;
++
++static const ActionCode TOGGLE_UNDO_HISTORY_PANEL_CODE = "toggle-undo-history-panel";
++static const QString VIEW_TOGGLE_UNDO_HISTORY_PANEL_ITEM_ID = "view/toggle-undo-history-panel";
++
++AppMenuModel::AppMenuModel(QObject* parent)
++    : AbstractMenuModel(parent)
++{
++}
++
++void AppMenuModel::load()
++{
++    TRACEFUNC;
++
++    AbstractMenuModel::load();
++
++    MenuItemList items {
++        makeFileMenu(),
++        makeEditMenu(),
++        makeViewMenu(),
++        makeAddMenu(),
++        makeFormatMenu(),
++        makeToolsMenu()
++    };
++
++    if (globalConfiguration()->devModeEnabled()) {
++        items << makeDiagnosticsMenu();
++    }
++
++    setItems(items);
++
++    setupConnections();
++}
++
++bool AppMenuModel::isGlobalMenuAvailable()
++{
++    return uiConfiguration()->isGlobalMenuAvailable();
++}
++
++void AppMenuModel::setupConnections()
++{
++    globalContext()->currentNotationChanged().onNotify(this, [this]() {
++        auto stack = undoStack();
++        if (stack) {
++            stack->stackChanged().onNotify(this, [this]() {
++                updateUndoRedoItems();
++            });
++        }
++
++        updateUndoRedoItems();
++    });
++}
++
++void AppMenuModel::onActionsStateChanges(const muse::actions::ActionCodeList& codes)
++{
++    AbstractMenuModel::onActionsStateChanges(codes);
++
++    if (muse::contains(codes, TOGGLE_UNDO_HISTORY_PANEL_CODE)) {
++        // Appears both in Edit and View menus; AbstractMenuModel::onActionsStateChanges()
++        // handles only one occurrence per action code
++        MenuItem& item = findItem(VIEW_TOGGLE_UNDO_HISTORY_PANEL_ITEM_ID);
++        if (item.isValid()) {
++            item.setState(uiActionsRegister()->actionState(TOGGLE_UNDO_HISTORY_PANEL_CODE));
++        }
++    }
++}
++
++MenuItem* AppMenuModel::makeMenuItem(const ActionCode& actionCode, MenuItemRole menuRole)
++{
++    MenuItem* item = makeMenuItem(actionCode);
++    item->setRole(menuRole);
++    return item;
++}
++
++muse::uicomponents::MenuItem* AppMenuModel::makeFileMenu()
++{
++    MenuItemList fileItems {
++        makeMenuItem("file-new"),
++        makeMenuItem("file-open"),
++        makeSeparator(),
++        makeMenuItem("file-save")
++    };
++
++    return makeMenu(TranslatableString("appshell/menu/file", "&File"), fileItems, "menu-file");
++}
++
++MenuItem* AppMenuModel::makeEditMenu()
++{
++    MenuItemList editItems {
++        makeMenuItem("undo"),
++        makeMenuItem("redo"),
++        makeMenuItem(TOGGLE_UNDO_HISTORY_PANEL_CODE),
++        makeSeparator(),
++        makeMenuItem("notation-cut"),
++        makeMenuItem("notation-copy"),
++        makeMenuItem("notation-paste"),
++        makeMenuItem("notation-paste-half"),
++        makeMenuItem("notation-paste-double"),
++        makeMenuItem("notation-swap"),
++        makeMenuItem("notation-delete"),
++        makeSeparator(),
++        makeMenuItem("notation-select-all"),
++        makeMenuItem("notation-select-section"),
++        makeMenuItem("find"),
++    };
++
++    return makeMenu(TranslatableString("appshell/menu/edit", "&Edit"), editItems, "menu-edit");
++}
++
++mu::notation::INotationUndoStackPtr AppMenuModel::undoStack() const
++{
++    mu::notation::INotationPtr notation = globalContext()->currentNotation();
++    return notation ? notation->undoStack() : nullptr;
++}
++
++void AppMenuModel::updateUndoRedoItems()
++{
++    auto stack = undoStack();
++
++    MenuItem& undoItem = findItem(ActionCode("undo"));
++    const TranslatableString undoActionName = stack ? stack->topMostUndoActionName() : TranslatableString();
++    undoItem.setTitle(undoActionName.isEmpty()
++                      ? TranslatableString("action", "Undo")
++                      : TranslatableString("action", "Undo ‘%1’").arg(undoActionName));
++
++    MenuItem& redoItem = findItem(ActionCode("redo"));
++    const TranslatableString redoActionName = stack ? stack->topMostRedoActionName() : TranslatableString();
++    redoItem.setTitle(redoActionName.isEmpty()
++                      ? TranslatableString("action", "Redo")
++                      : TranslatableString("action", "Redo ‘%1’").arg(redoActionName));
++}
++
++MenuItem* AppMenuModel::makeViewMenu()
++{
++    MenuItem* historyItem = makeMenuItem(TOGGLE_UNDO_HISTORY_PANEL_CODE);
++    historyItem->setId(VIEW_TOGGLE_UNDO_HISTORY_PANEL_ITEM_ID);
++
++    MenuItemList viewItems {
++        makeMenuItem("toggle-palettes"),
++        makeMenuItem("masterpalette"),
++        makeMenuItem("toggle-instruments"),
++        makeMenuItem("inspector"),
++        makeMenuItem("toggle-selection-filter"),
++        historyItem,
++        makeMenuItem("toggle-navigator"),
++        makeMenuItem("toggle-braille-panel"),
++        makeMenuItem("toggle-timeline"),
++        makeMenuItem("toggle-piano-keyboard"),
++        makeMenuItem("toggle-percussion-panel"),
++        makeSeparator(),
++        makeMenu(TranslatableString("appshell/menu/view", "&Toolbars"), makeToolbarsItems(), "menu-toolbars")
++    };
++
++#ifdef MUSE_MODULE_WORKSPACE
++    viewItems << makeMenu(TranslatableString("appshell/menu/view", "W&orkspaces"), m_workspacesMenuModel->items(), "menu-workspaces"),
++#endif
++
++    viewItems << makeSeparator()
++              << makeMenu(TranslatableString("appshell/menu/view", "&Show"), makeShowItems(), "menu-show")
++              << makeSeparator()
++              << makeMenuItem("dock-restore-default-layout");
++
++    return makeMenu(TranslatableString("appshell/menu/view", "&View"), viewItems, "menu-view");
++}
++
++MenuItem* AppMenuModel::makeAddMenu()
++{
++    MenuItemList addItems {
++        makeMenu(TranslatableString("appshell/menu/add", "&Notes"), makeNotesItems(), "menu-notes"),
++        makeMenu(TranslatableString("appshell/menu/add", "&Intervals"), makeIntervalsItems(), "menu-intervals"),
++        makeMenu(TranslatableString("appshell/menu/add", "T&uplets"), makeTupletsItems(), "menu-tuplets"),
++        makeSeparator(),
++        makeMenu(TranslatableString("appshell/menu/add", "&Measures"), makeMeasuresItems(), "menu-measures"),
++        makeMenu(TranslatableString("appshell/menu/add", "&Frames"), makeFramesItems(), "menu-frames"),
++        makeMenu(TranslatableString("appshell/menu/add", "&Text"), makeTextItems(), "menu-notes"),
++        makeMenu(TranslatableString("appshell/menu/add", "&Lines"), makeLinesItems(), "menu-lines"),
++    };
++
++    return makeMenu(TranslatableString("appshell/menu/add", "&Add"), addItems, "menu-add");
++}
++
++MenuItem* AppMenuModel::makeFormatMenu()
++{
++    MenuItemList stretchItems {
++        makeMenuItem("stretch+"),
++        makeMenuItem("stretch-"),
++        makeMenuItem("reset-stretch")
++    };
++
++    MenuItemList formatItems {
++        makeMenuItem("edit-style"),
++        makeMenuItem("page-settings"),
++        makeSeparator(),
++        makeMenuItem("measures-per-system"),
++        makeMenu(TranslatableString("appshell/menu/format", "Str&etch"), stretchItems, "menu-stretch"),
++        makeSeparator(),
++        makeMenuItem("reset-text-style-overrides"),
++        makeMenuItem("reset-beammode"),
++        makeMenuItem("reset"),
++        makeMenuItem("reset-to-default-layout"),
++    };
++
++    return makeMenu(TranslatableString("appshell/menu/format", "F&ormat"), formatItems, "menu-format");
++}
++
++MenuItem* AppMenuModel::makeToolsMenu()
++{
++    MenuItemList voicesItems {
++        makeMenuItem("voice-x12"),
++        makeMenuItem("voice-x13"),
++        makeMenuItem("voice-x14"),
++        makeMenuItem("voice-x23"),
++        makeMenuItem("voice-x24"),
++        makeMenuItem("voice-x34")
++    };
++
++    MenuItemList measuresItems {
++        makeMenuItem("split-measure"),
++        makeMenuItem("join-measures")
++    };
++
++    MenuItemList toolsItems {
++        makeMenuItem("transpose"),
++        makeSeparator(),
++        makeMenuItem("explode"),
++        makeMenuItem("implode"),
++        makeMenuItem("realize-chord-symbols"),
++        makeMenu(TranslatableString("appshell/menu/tools", "&Voices"), voicesItems, "menu-voices"),
++        makeMenu(TranslatableString("appshell/menu/tools", "&Measures"), measuresItems, "menu-tools-measures"),
++        makeMenuItem("time-delete"),
++        makeSeparator(),
++        makeMenuItem("slash-fill"),
++        makeMenuItem("slash-rhythm"),
++        makeSeparator(),
++        makeMenuItem("pitch-spell"),
++        makeMenuItem("reset-groupings"),
++        makeMenuItem("resequence-rehearsal-marks"),
++        /*
++         * TODO: https://github.com/musescore/MuseScore/issues/9670
++        makeMenuItem("unroll-repeats"),
++         */
++        makeSeparator(),
++        makeMenuItem("del-empty-measures"),
++    };
++
++    return makeMenu(TranslatableString("appshell/menu/tools", "&Tools"), toolsItems, "menu-tools");
++}
++
++MenuItem* AppMenuModel::makeDiagnosticsMenu()
++{
++    MenuItemList items {
++        makeMenuItem("file-open"),
++    };
++
++    return makeMenu(TranslatableString("appshell/menu/diagnostics", "&Diagnostics"), items, "menu-diagnostic");
++}
++
++MenuItemList AppMenuModel::makeNotesItems()
++{
++    MenuItemList items {
++        makeMenuItem("note-input"),
++        makeSeparator(),
++        makeMenuItem("note-c"),
++        makeMenuItem("note-d"),
++        makeMenuItem("note-e"),
++        makeMenuItem("note-f"),
++        makeMenuItem("note-g"),
++        makeMenuItem("note-a"),
++        makeMenuItem("note-b"),
++        makeSeparator(),
++        makeMenuItem("chord-c"),
++        makeMenuItem("chord-d"),
++        makeMenuItem("chord-e"),
++        makeMenuItem("chord-f"),
++        makeMenuItem("chord-g"),
++        makeMenuItem("chord-a"),
++        makeMenuItem("chord-b")
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeIntervalsItems()
++{
++    MenuItemList items {
++        makeMenuItem("interval1"),
++        makeMenuItem("interval2"),
++        makeMenuItem("interval3"),
++        makeMenuItem("interval4"),
++        makeMenuItem("interval5"),
++        makeMenuItem("interval6"),
++        makeMenuItem("interval7"),
++        makeMenuItem("interval8"),
++        makeMenuItem("interval9"),
++        makeMenuItem("interval10"),
++        makeSeparator(),
++        makeMenuItem("interval-2"),
++        makeMenuItem("interval-3"),
++        makeMenuItem("interval-4"),
++        makeMenuItem("interval-5"),
++        makeMenuItem("interval-6"),
++        makeMenuItem("interval-7"),
++        makeMenuItem("interval-8"),
++        makeMenuItem("interval-9"),
++        makeMenuItem("interval-10")
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeTupletsItems()
++{
++    MenuItemList items {
++        makeMenuItem("duplet"),
++        makeMenuItem("triplet"),
++        makeMenuItem("quadruplet"),
++        makeMenuItem("quintuplet"),
++        makeMenuItem("sextuplet"),
++        makeMenuItem("septuplet"),
++        makeMenuItem("octuplet"),
++        makeMenuItem("nonuplet"),
++        makeMenuItem("tuplet-dialog")
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeMeasuresItems()
++{
++    MenuItemList items {
++        makeMenuItem("insert-measures-after-selection", TranslatableString("notation", "Insert &after selection…")),
++        makeMenuItem("insert-measures", TranslatableString("notation", "Insert &before selection…")),
++        makeSeparator(),
++        makeMenuItem("insert-measures-at-start-of-score", TranslatableString("notation", "Insert at &start of score…")),
++        makeMenuItem("append-measures", TranslatableString("notation", "Insert at &end of score…"))
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeFramesItems()
++{
++    MenuItemList items {
++        makeMenuItem("insert-hbox"),
++        makeMenuItem("insert-vbox"),
++        makeMenuItem("insert-textframe"),
++        makeSeparator(),
++        makeMenuItem("append-hbox"),
++        makeMenuItem("append-vbox"),
++        makeMenuItem("append-textframe")
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeTextItems()
++{
++    MenuItemList items {
++        makeMenuItem("title-text"),
++        makeMenuItem("subtitle-text"),
++        makeMenuItem("composer-text"),
++        makeMenuItem("poet-text"),
++        makeMenuItem("part-text"),
++        makeSeparator(),
++        makeMenuItem("system-text"),
++        makeMenuItem("staff-text"),
++        makeMenuItem("add-dynamic"),
++        makeMenuItem("expression-text"),
++        makeMenuItem("rehearsalmark-text"),
++        makeMenuItem("instrument-change-text"),
++        makeMenuItem("fingering-text"),
++        makeSeparator(),
++        makeMenuItem("sticking-text"),
++        makeMenuItem("chord-text"),
++        makeMenuItem("roman-numeral-text"),
++        makeMenuItem("nashville-number-text"),
++        makeMenuItem("lyrics"),
++        makeMenuItem("figured-bass"),
++        makeMenuItem("tempo")
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeLinesItems()
++{
++    MenuItemList items {
++        makeMenuItem("add-slur"),
++        makeMenuItem("add-hairpin"),
++        makeMenuItem("add-hairpin-reverse"),
++        makeMenuItem("add-8va"),
++        makeMenuItem("add-8vb"),
++        makeMenuItem("add-noteline")
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeToolbarsItems()
++{
++    MenuItemList items {
++        makeMenuItem("toggle-transport"),
++        makeMenuItem("toggle-noteinput"),
++        makeMenuItem("toggle-statusbar")
++    };
++
++    return items;
++}
++
++MenuItemList AppMenuModel::makeShowItems()
++{
++    MenuItemList items {
++        makeMenuItem("show-invisible"),
++        makeMenuItem("show-unprintable"),
++        makeMenuItem("show-frames"),
++        makeMenuItem("show-pageborders"),
++        makeMenuItem("show-irregular"),
++        makeMenuItem("show-soundflags"),
++    };
++
++    return items;
++}
+diff --git a/src/appshell_web/view/appmenumodel.h b/src/appshell_web/view/appmenumodel.h
+new file mode 100644
+index 0000000000..616e21a53f
+--- /dev/null
++++ b/src/appshell_web/view/appmenumodel.h
+@@ -0,0 +1,97 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#pragma once
++
++#include "uicomponents/view/abstractmenumodel.h"
++
++#include "muse_framework_config.h"
++
++#include "modularity/ioc.h"
++#include "actions/iactionsdispatcher.h"
++#include "context/iglobalcontext.h"
++#include "global/iglobalconfiguration.h"
++#include "project/iprojectconfiguration.h"
++#include "ui/imainwindow.h"
++#include "ui/inavigationcontroller.h"
++#include "ui/iuiactionsregister.h"
++#include "ui/iuiconfiguration.h"
++
++#include "iappshellconfiguration.h"
++
++namespace mu::appshell {
++class AppMenuModel : public muse::uicomponents::AbstractMenuModel
++{
++    Q_OBJECT
++
++public:
++    muse::Inject<IAppShellConfiguration> configuration = { this };
++    muse::Inject<mu::context::IGlobalContext> globalContext = { this };
++    muse::Inject<muse::IGlobalConfiguration> globalConfiguration = { this };
++    muse::Inject<muse::actions::IActionsDispatcher> actionsDispatcher = { this };
++    muse::Inject<muse::ui::IMainWindow> mainWindow = { this };
++    muse::Inject<muse::ui::INavigationController> navigationController = { this };
++    muse::Inject<muse::ui::IUiActionsRegister> uiActionsRegister = { this };
++    muse::Inject<muse::ui::IUiConfiguration> uiConfiguration = { this };
++    muse::Inject<project::IProjectConfiguration> projectConfiguration = { this };
++
++public:
++    explicit AppMenuModel(QObject* parent = nullptr);
++
++    Q_INVOKABLE void load() override;
++    Q_INVOKABLE bool isGlobalMenuAvailable();
++
++private:
++    void setupConnections();
++
++    void onActionsStateChanges(const muse::actions::ActionCodeList& codes) override;
++
++    using muse::uicomponents::AbstractMenuModel::makeMenuItem;
++    muse::uicomponents::MenuItem* makeMenuItem(const muse::actions::ActionCode& actionCode, muse::uicomponents::MenuItemRole role);
++
++    muse::uicomponents::MenuItem* makeFileMenu();
++    muse::uicomponents::MenuItem* makeEditMenu();
++    muse::uicomponents::MenuItem* makeViewMenu();
++    muse::uicomponents::MenuItem* makeAddMenu();
++    muse::uicomponents::MenuItem* makeFormatMenu();
++    muse::uicomponents::MenuItem* makeToolsMenu();
++    muse::uicomponents::MenuItem* makeDiagnosticsMenu();
++
++    muse::uicomponents::MenuItemList appendClearRecentSection(const muse::uicomponents::MenuItemList& recentScores);
++
++    muse::uicomponents::MenuItemList makeNotesItems();
++    muse::uicomponents::MenuItemList makeIntervalsItems();
++    muse::uicomponents::MenuItemList makeTupletsItems();
++    muse::uicomponents::MenuItemList makeMeasuresItems();
++    muse::uicomponents::MenuItemList makeFramesItems();
++    muse::uicomponents::MenuItemList makeTextItems();
++    muse::uicomponents::MenuItemList makeLinesItems();
++    muse::uicomponents::MenuItemList makeToolbarsItems();
++    muse::uicomponents::MenuItemList makeWorkspacesItems();
++    muse::uicomponents::MenuItemList makeShowItems();
++    muse::uicomponents::MenuItemList makePluginsItems();
++
++    mu::notation::INotationUndoStackPtr undoStack() const;
++    void updateUndoRedoItems();
++
++    std::shared_ptr<muse::uicomponents::AbstractMenuModel> m_workspacesMenuModel;
++};
++}
+diff --git a/src/appshell_web/view/mainwindowtitleprovider.cpp b/src/appshell_web/view/mainwindowtitleprovider.cpp
+new file mode 100644
+index 0000000000..5851b7b9a8
+--- /dev/null
++++ b/src/appshell_web/view/mainwindowtitleprovider.cpp
+@@ -0,0 +1,116 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "mainwindowtitleprovider.h"
++#include "translation.h"
++
++using namespace mu::appshell;
++using namespace mu::notation;
++
++MainWindowTitleProvider::MainWindowTitleProvider(QObject* parent)
++    : QObject(parent), muse::Injectable(muse::iocCtxForQmlObject(this))
++{
++}
++
++void MainWindowTitleProvider::load()
++{
++    update();
++
++    context()->currentProjectChanged().onNotify(this, [this]() {
++        if (auto currentProject = context()->currentProject()) {
++            currentProject->displayNameChanged().onNotify(this, [this]() {
++                update();
++            });
++
++            currentProject->needSave().notification.onNotify(this, [this]() {
++                update();
++            });
++        }
++    });
++
++    context()->currentNotationChanged().onNotify(this, [this]() {
++        update();
++    });
++}
++
++QString MainWindowTitleProvider::title() const
++{
++    return m_title;
++}
++
++QString MainWindowTitleProvider::filePath() const
++{
++    return m_filePath;
++}
++
++bool MainWindowTitleProvider::fileModified() const
++{
++    return m_fileModified;
++}
++
++void MainWindowTitleProvider::setTitle(const QString& title)
++{
++    if (title == m_title) {
++        return;
++    }
++
++    m_title = title;
++    emit titleChanged(title);
++}
++
++void MainWindowTitleProvider::setFilePath(const QString& filePath)
++{
++    if (filePath == m_filePath) {
++        return;
++    }
++
++    m_filePath = filePath;
++    emit filePathChanged(filePath);
++}
++
++void MainWindowTitleProvider::setFileModified(bool fileModified)
++{
++    if (fileModified == m_fileModified) {
++        return;
++    }
++
++    m_fileModified = fileModified;
++    emit fileModifiedChanged(fileModified);
++}
++
++void MainWindowTitleProvider::update()
++{
++    project::INotationProjectPtr project = context()->currentProject();
++
++    if (!project) {
++        setTitle(muse::qtrc("appshell", "MuseScore Studio"));
++        setFilePath("");
++        setFileModified(false);
++        return;
++    }
++
++    INotationPtr notation = context()->currentNotation();
++    setTitle(notation->projectNameAndPartName());
++
++    setFilePath((project->isNewlyCreated() || project->isCloudProject())
++                ? "" : project->path().toQString());
++    setFileModified(project->needSave().val);
++}
+diff --git a/src/appshell_web/view/mainwindowtitleprovider.h b/src/appshell_web/view/mainwindowtitleprovider.h
+new file mode 100644
+index 0000000000..1c9208c870
+--- /dev/null
++++ b/src/appshell_web/view/mainwindowtitleprovider.h
+@@ -0,0 +1,66 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_MAINWINDOWTITLEPROVIDER_H
++#define MU_APPSHELL_MAINWINDOWTITLEPROVIDER_H
++
++#include "async/asyncable.h"
++#include "context/iglobalcontext.h"
++
++namespace mu::appshell {
++class MainWindowTitleProvider : public QObject, public muse::Injectable, public muse::async::Asyncable
++{
++    Q_OBJECT
++
++    Q_PROPERTY(QString title READ title NOTIFY titleChanged)
++    Q_PROPERTY(QString filePath READ filePath NOTIFY filePathChanged)
++    Q_PROPERTY(bool fileModified READ fileModified NOTIFY fileModifiedChanged)
++
++    muse::Inject<context::IGlobalContext> context = { this };
++
++public:
++    explicit MainWindowTitleProvider(QObject* parent = nullptr);
++
++    Q_INVOKABLE void load();
++
++    QString title() const;
++    QString filePath() const;
++    bool fileModified() const;
++
++signals:
++    void titleChanged(QString title);
++    void filePathChanged(QString filePath);
++    void fileModifiedChanged(bool fileModified);
++
++private:
++    void update();
++
++    void setTitle(const QString& title);
++    void setFilePath(const QString& filePath);
++    void setFileModified(bool fileModified);
++
++    QString m_title;
++    QString m_filePath;
++    bool m_fileModified;
++};
++}
++
++#endif // MU_APPSHELL_MAINWINDOWTITLEPROVIDER_H
+diff --git a/src/appshell_web/view/navigableappmenumodel.cpp b/src/appshell_web/view/navigableappmenumodel.cpp
+new file mode 100644
+index 0000000000..b80990ea1a
+--- /dev/null
++++ b/src/appshell_web/view/navigableappmenumodel.cpp
+@@ -0,0 +1,550 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "navigableappmenumodel.h"
++
++#include <QApplication>
++#include <QWindow>
++#include <QKeyEvent>
++
++#include <private/qkeymapper_p.h>
++
++#include "log.h"
++
++using namespace mu::appshell;
++using namespace muse::ui;
++using namespace muse::uicomponents;
++
++QSet<int> convertToSet(QList<int> keys)
++{
++    return QSet<int>(keys.cbegin(), keys.cend());
++}
++
++QSet<int> convertToSet(QList<QKeyCombination> keys)
++{
++    QSet<int> keyset;
++    for (const auto& key : keys) {
++        keyset << key.toCombined();
++    }
++    return keyset;
++}
++
++QSet<int> possibleKeys(QKeyEvent* keyEvent)
++{
++    QKeyEvent* correctedKeyEvent = keyEvent;
++    //! NOTE: correct work only with alt modifier
++    correctedKeyEvent->setModifiers(Qt::AltModifier);
++
++    auto keys = QKeyMapper::possibleKeys(correctedKeyEvent);
++    return convertToSet(keys);
++}
++
++QSet<int> possibleKeys(const QChar& keySymbol)
++{
++    QKeyEvent fakeKey(QKeyEvent::KeyRelease, Qt::Key_unknown, Qt::AltModifier, keySymbol);
++    auto keys = QKeyMapper::possibleKeys(&fakeKey);
++
++    return convertToSet(keys);
++}
++
++NavigableAppMenuModel::NavigableAppMenuModel(QObject* parent)
++    : AppMenuModel(parent)
++{
++}
++
++void NavigableAppMenuModel::load()
++{
++    AppMenuModel::load();
++
++    connect(qApp, &QApplication::applicationStateChanged, this, [this](Qt::ApplicationState state){
++        if (state != Qt::ApplicationActive) {
++            resetNavigation();
++        }
++    });
++
++    navigationController()->navigationChanged().onNotify(this, [this](){
++        if (navigationController()->isHighlight() && !isMenuOpened()) {
++            resetNavigation();
++        }
++    });
++
++    qApp->installEventFilter(this);
++}
++
++void NavigableAppMenuModel::handleMenuItem(const QString& itemId)
++{
++    resetNavigation();
++    restoreMUNavigationSystemState();
++
++    AppMenuModel::handleMenuItem(itemId);
++}
++
++void NavigableAppMenuModel::openPrevMenu()
++{
++    navigate(Qt::Key_Left);
++    activateHighlightedMenu();
++}
++
++void NavigableAppMenuModel::openNextMenu()
++{
++    navigate(Qt::Key_Right);
++    activateHighlightedMenu();
++}
++
++void NavigableAppMenuModel::openMenu(const QString& menuId, bool byHover)
++{
++    bool navigationStarted = isNavigationStarted();
++    bool menuIsAlreadyOpened = m_openedMenuId == menuId;
++    if (!byHover && !menuIsAlreadyOpened) {
++        if (navigationStarted || !isMenuOpened()) {
++            saveMUNavigationSystemState();
++        } else {
++            restoreMUNavigationSystemState();
++        }
++    }
++
++    if (navigationStarted) {
++        setHighlightedMenuId(menuId);
++    }
++
++    emit openMenuRequested(menuId, byHover);
++}
++
++bool NavigableAppMenuModel::isNavigationStarted() const
++{
++    return !m_highlightedMenuId.isEmpty();
++}
++
++bool NavigableAppMenuModel::isMenuOpened() const
++{
++    return !m_openedMenuId.isEmpty();
++}
++
++QWindow* NavigableAppMenuModel::appWindow() const
++{
++    return m_appWindow;
++}
++
++void NavigableAppMenuModel::setAppWindow(QWindow* appWindow)
++{
++    m_appWindow = appWindow;
++}
++
++void NavigableAppMenuModel::setHighlightedMenuId(QString highlightedMenuId)
++{
++    if (m_highlightedMenuId == highlightedMenuId) {
++        return;
++    }
++
++    m_highlightedMenuId = highlightedMenuId;
++    emit highlightedMenuIdChanged(m_highlightedMenuId);
++}
++
++void NavigableAppMenuModel::setOpenedMenuId(QString openedMenuId)
++{
++    if (m_openedMenuId == openedMenuId) {
++        return;
++    }
++
++    m_openedMenuId = openedMenuId;
++
++    bool navigationStarted = isNavigationStarted();
++    bool menuOpened = isMenuOpened();
++
++    //! NOTE: When the user navigates through the menu, MU navigation is highlighted.
++    //!       Reset the highlighted state after the menu is closed
++    if (navigationStarted) {
++        navigationController()->setIsHighlight(false);
++    }
++
++    //! NOTE: user closed menu by mouse
++    if (!navigationStarted && !menuOpened) {
++        restoreMUNavigationSystemState();
++    }
++
++    //! NOTE: after opening the menu, position on the first control
++    if (navigationStarted && menuOpened) {
++        actionsDispatcher()->dispatch("nav-first-control");
++    }
++
++    emit openedMenuIdChanged(m_openedMenuId);
++}
++
++void NavigableAppMenuModel::setAppMenuAreaRect(QRect appMenuAreaRect)
++{
++    if (m_appMenuAreaRect == appMenuAreaRect) {
++        return;
++    }
++
++    m_appMenuAreaRect = appMenuAreaRect;
++    emit appMenuAreaRectChanged(m_appMenuAreaRect);
++}
++
++void NavigableAppMenuModel::setOpenedMenuAreaRect(QRect openedMenuAreaRect)
++{
++    if (m_openedMenuAreaRect == openedMenuAreaRect) {
++        return;
++    }
++
++    m_openedMenuAreaRect = openedMenuAreaRect;
++    emit openedMenuAreaRectChanged(m_openedMenuAreaRect);
++}
++
++bool NavigableAppMenuModel::eventFilter(QObject* watched, QEvent* event)
++{
++    bool isMenuOpened = !m_openedMenuId.isEmpty();
++    if (event->type() == QEvent::MouseButtonPress && watched == appWindow()) {
++        QMouseEvent* mouseEvent = static_cast<QMouseEvent*>(event);
++        bool clickOutsideAppMenuAreaRect = !m_appMenuAreaRect.contains(mouseEvent->pos());
++        bool clickOutsideOpenedMenu = isMenuOpened ? !m_openedMenuAreaRect.contains(mouseEvent->pos()) : true;
++        if (clickOutsideAppMenuAreaRect && clickOutsideOpenedMenu) {
++            resetNavigation();
++            emit closeOpenedMenuRequested();
++            return false;
++        }
++    }
++
++    if (isMenuOpened && watched && watched->isWindowType()) {
++        return processEventForOpenedMenu(event);
++    }
++
++    if (watched == appWindow()) {
++        bool ok = processEventForAppMenu(event);
++        if (ok) {
++            return ok;
++        }
++    }
++
++    return AbstractMenuModel::eventFilter(watched, event);
++}
++
++bool NavigableAppMenuModel::processEventForOpenedMenu(QEvent* event)
++{
++    if (event->type() != QEvent::ShortcutOverride) {
++        return false;
++    }
++
++    QKeyEvent* keyEvent = dynamic_cast<QKeyEvent*>(event);
++
++    bool isNavigationWithSymbol = !keyEvent->modifiers()
++                                  && keyEvent->text().length() == 1;
++
++    if (!isNavigationWithSymbol) {
++        return false;
++    }
++
++    QSet<int> activatePossibleKeys = possibleKeys(keyEvent);
++    if (hasSubItem(m_openedMenuId, activatePossibleKeys)) {
++        navigateToSubItem(m_openedMenuId, activatePossibleKeys);
++        event->accept();
++        return true;
++    }
++
++    return false;
++}
++
++bool NavigableAppMenuModel::processEventForAppMenu(QEvent* event)
++{
++    QKeyEvent* keyEvent = dynamic_cast<QKeyEvent*>(event);
++    if (!keyEvent) {
++        return false;
++    }
++
++    Qt::KeyboardModifiers modifiers = keyEvent->modifiers();
++    int key = keyEvent->key();
++    bool isSingleSymbol = keyEvent->text().length() == 1;
++
++    bool isNavigationStarted = this->isNavigationStarted();
++    bool isNavigationWithSymbol = !modifiers
++                                  && isSingleSymbol
++                                  && isNavigationStarted;
++    bool isNavigationWithAlt = (modifiers == Qt::AltModifier)
++                               && isSingleSymbol;
++
++    bool isAltKey = key == Qt::Key_Alt
++                    && !(modifiers & Qt::ControlModifier)
++                    && !(modifiers & Qt::ShiftModifier);
++
++    switch (event->type()) {
++    case QEvent::ShortcutOverride: {
++        if (isNavigationStarted && isNavigateKey(key)) {
++            event->accept();
++            return true;
++        } else if (isNavigationWithSymbol || isNavigationWithAlt) {
++            QSet<int> activatePossibleKeys = possibleKeys(keyEvent);
++            if (hasItem(activatePossibleKeys)) {
++                event->accept();
++                return true;
++            }
++        }
++
++        m_needActivateHighlight = false;
++
++        break;
++    }
++    case QEvent::KeyPress: {
++        if (isAltKey) {
++            m_needActivateHighlight = true;
++            break;
++        }
++
++        m_needActivateHighlight = false;
++
++        if (isNavigationStarted && isNavigateKey(key)) {
++            navigate(key);
++
++            event->accept();
++            return true;
++        } else if (isNavigationWithSymbol || isNavigationWithAlt) {
++            QSet<int> activatePossibleKeys = possibleKeys(keyEvent);
++            if (hasItem(activatePossibleKeys)) {
++                navigate(activatePossibleKeys);
++
++                event->accept();
++                return true;
++            }
++        }
++
++        break;
++    }
++    case QEvent::KeyRelease: {
++        if (!isAltKey) {
++            break;
++        }
++
++        if (isNavigationStarted) {
++            resetNavigation();
++            restoreMUNavigationSystemState();
++        } else {
++            if (m_needActivateHighlight) {
++                m_needActivateHighlight = false;
++                saveMUNavigationSystemState();
++                navigateToFirstMenu();
++            }
++        }
++
++        event->accept();
++        return true;
++    }
++    case QEvent::MouseButtonPress: {
++        resetNavigation();
++        break;
++    }
++    default:
++        break;
++    }
++    return false;
++}
++
++bool NavigableAppMenuModel::isNavigateKey(int key) const
++{
++    static const QList<Qt::Key> keys {
++        Qt::Key_Left,
++        Qt::Key_Right,
++        Qt::Key_Down,
++        Qt::Key_Space,
++        Qt::Key_Escape,
++        Qt::Key_Return
++    };
++
++    return keys.contains(static_cast<Qt::Key>(key));
++}
++
++void NavigableAppMenuModel::navigate(int scanCode)
++{
++    Qt::Key _key = static_cast<Qt::Key>(scanCode);
++    switch (_key) {
++    case Qt::Key_Left: {
++        int newIndex = itemIndex(m_highlightedMenuId) - 1;
++        if (newIndex < 0) {
++            newIndex = rowCount() - 1;
++        }
++
++        setHighlightedMenuId(item(newIndex).id());
++        break;
++    }
++    case Qt::Key_Right: {
++        int newIndex = itemIndex(m_highlightedMenuId) + 1;
++        if (newIndex > rowCount() - 1) {
++            newIndex = 0;
++        }
++
++        setHighlightedMenuId(item(newIndex).id());
++        break;
++    }
++    case Qt::Key_Down:
++    case Qt::Key_Space:
++    case Qt::Key_Return:
++        activateHighlightedMenu();
++        break;
++    case Qt::Key_Escape:
++        resetNavigation();
++        restoreMUNavigationSystemState();
++        break;
++    default:
++        break;
++    }
++}
++
++bool NavigableAppMenuModel::hasItem(const QSet<int>& activatePossibleKeys)
++{
++    return !menuItemId(items(), activatePossibleKeys).isEmpty();
++}
++
++bool NavigableAppMenuModel::hasSubItem(const QString& menuId, const QSet<int>& activatePossibleKeys)
++{
++    MenuItem& menuItem = findMenu(menuId);
++    if (menuItem.subitems().empty()) {
++        return false;
++    }
++
++    return !menuItemId(menuItem.subitems(), activatePossibleKeys).isEmpty();
++}
++
++void NavigableAppMenuModel::navigate(const QSet<int>& activatePossibleKeys)
++{
++    saveMUNavigationSystemState();
++
++    setHighlightedMenuId(menuItemId(items(), activatePossibleKeys));
++    activateHighlightedMenu();
++}
++
++void NavigableAppMenuModel::navigateToSubItem(const QString& menuId, const QSet<int>& activatePossibleKeys)
++{
++    MenuItem& menuItem = findMenu(menuId);
++    MenuItem& subItem = findItem(this->menuItemId(menuItem.subitems(), activatePossibleKeys));
++    if (!subItem.isValid()) {
++        return;
++    }
++
++    INavigationSection* section = navigationController()->activeSection();
++    INavigationPanel* panel = navigationController()->activePanel();
++
++    if (!section || !panel) {
++        return;
++    }
++
++    navigationController()->requestActivateByName(section->name().toStdString(),
++                                                  panel->name().toStdString(),
++                                                  subItem.id().toStdString());
++
++    INavigationControl* control = navigationController()->activeControl();
++    if (!control) {
++        return;
++    }
++
++    control->trigger();
++
++    bool isMenu = !subItem.subitems().isEmpty();
++    if (!isMenu) {
++        resetNavigation();
++    }
++}
++
++void NavigableAppMenuModel::resetNavigation()
++{
++    setHighlightedMenuId("");
++    m_needActivateHighlight = false;
++}
++
++void NavigableAppMenuModel::navigateToFirstMenu()
++{
++    setHighlightedMenuId(item(0).id());
++}
++
++QRect NavigableAppMenuModel::appMenuAreaRect() const
++{
++    return m_appMenuAreaRect;
++}
++
++QRect NavigableAppMenuModel::openedMenuAreaRect() const
++{
++    return m_openedMenuAreaRect;
++}
++
++void NavigableAppMenuModel::saveMUNavigationSystemState()
++{
++    bool muNavigationIsHighlight = navigationController()->isHighlight();
++    m_needActivateLastMUNavigationControl = muNavigationIsHighlight;
++
++    INavigationSection* section = navigationController()->activeSection();
++    INavigationPanel* panel = navigationController()->activePanel();
++    INavigationControl* control = navigationController()->activeControl();
++    m_lastActiveMUNavigationState = {
++        section ? section->name().toStdString() : "",
++        panel ? panel->name().toStdString() : "",
++        control ? control->name().toStdString() : ""
++    };
++
++    if (control) {
++        control->setActive(false);
++    }
++}
++
++void NavigableAppMenuModel::restoreMUNavigationSystemState()
++{
++    if (m_lastActiveMUNavigationState.has_value()) {
++        MUNavigationSystemState state = m_lastActiveMUNavigationState.value();
++
++        bool ok = navigationController()->requestActivateByName(state.sectionName, state.panelName, state.controlName);
++        if (!ok) {
++            navigationController()->resetNavigation();
++        }
++
++        m_lastActiveMUNavigationState.reset();
++    }
++
++    navigationController()->setIsHighlight(m_needActivateLastMUNavigationControl);
++}
++
++void NavigableAppMenuModel::activateHighlightedMenu()
++{
++    emit openMenuRequested(m_highlightedMenuId, false);
++}
++
++QString NavigableAppMenuModel::highlightedMenuId() const
++{
++    return m_highlightedMenuId;
++}
++
++QString NavigableAppMenuModel::openedMenuId() const
++{
++    return m_openedMenuId;
++}
++
++QString NavigableAppMenuModel::menuItemId(const MenuItemList& items, const QSet<int>& activatePossibleKeys)
++{
++    for (const MenuItem* item : items) {
++        QString title = item->action().title.qTranslatedWithMnemonicAmpersand();
++
++        int activateKeyIndex = title.indexOf('&');
++        if (activateKeyIndex == -1) {
++            continue;
++        }
++
++        auto menuActivatePossibleKeys = possibleKeys(title[activateKeyIndex + 1].toUpper());
++        if (menuActivatePossibleKeys.intersects(activatePossibleKeys)) {
++            return item->id();
++        }
++    }
++
++    return QString();
++}
+diff --git a/src/appshell_web/view/navigableappmenumodel.h b/src/appshell_web/view/navigableappmenumodel.h
+new file mode 100644
+index 0000000000..615f815828
+--- /dev/null
++++ b/src/appshell_web/view/navigableappmenumodel.h
+@@ -0,0 +1,124 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_NAVIGABLEAPPMENUMODEL_H
++#define MU_APPSHELL_NAVIGABLEAPPMENUMODEL_H
++
++#include <optional>
++
++#include <QObject>
++
++#include "appmenumodel.h"
++
++Q_MOC_INCLUDE(< QWindow >)
++
++namespace mu::appshell {
++class NavigableAppMenuModel : public AppMenuModel
++{
++    Q_OBJECT
++
++    Q_PROPERTY(bool isNavigationStarted READ isNavigationStarted NOTIFY highlightedMenuIdChanged)
++    Q_PROPERTY(QString highlightedMenuId READ highlightedMenuId NOTIFY highlightedMenuIdChanged)
++    Q_PROPERTY(QString openedMenuId READ openedMenuId WRITE setOpenedMenuId NOTIFY openedMenuIdChanged)
++
++    Q_PROPERTY(QRect appMenuAreaRect READ appMenuAreaRect WRITE setAppMenuAreaRect NOTIFY appMenuAreaRectChanged)
++    Q_PROPERTY(QRect openedMenuAreaRect READ openedMenuAreaRect WRITE setOpenedMenuAreaRect NOTIFY openedMenuAreaRectChanged)
++
++    Q_PROPERTY(QWindow * appWindow READ appWindow WRITE setAppWindow)
++
++public:
++    explicit NavigableAppMenuModel(QObject* parent = nullptr);
++
++    Q_INVOKABLE void load() override;
++    Q_INVOKABLE void handleMenuItem(const QString& itemId) override;
++    Q_INVOKABLE void openMenu(const QString& menuId, bool byHover);
++    Q_INVOKABLE void openPrevMenu();
++    Q_INVOKABLE void openNextMenu();
++
++    bool isNavigationStarted() const;
++    bool isMenuOpened() const;
++
++    QRect appMenuAreaRect() const;
++    QRect openedMenuAreaRect() const;
++
++    QWindow* appWindow() const;
++
++public slots:
++    void setAppWindow(QWindow* appWindow);
++    void setHighlightedMenuId(QString highlightedMenuId);
++    void setOpenedMenuId(QString openedMenuId);
++    void setAppMenuAreaRect(QRect appMenuAreaRect);
++    void setOpenedMenuAreaRect(QRect openedMenuAreaRect);
++
++signals:
++    void openMenuRequested(const QString& menuId, bool byHover);
++    void closeOpenedMenuRequested();
++    void highlightedMenuIdChanged(QString highlightedMenuId);
++    void openedMenuIdChanged(QString openedMenuId);
++    void appMenuAreaRectChanged(QRect appMenuAreaRect);
++    void openedMenuAreaRectChanged(QRect openedMenuAreaRect);
++
++private:
++    bool eventFilter(QObject* watched, QEvent* event) override;
++    bool processEventForOpenedMenu(QEvent* event);
++    bool processEventForAppMenu(QEvent* event);
++
++    bool isNavigateKey(int key) const;
++    void navigate(const QSet<int>& activatePossibleKeys);
++    void navigateToSubItem(const QString& menuId, const QSet<int>& activatePossibleKeys);
++
++    bool hasItem(const QSet<int>& activatePossibleKeys);
++    bool hasSubItem(const QString& menuId, const QSet<int>& activatePossibleKeys);
++    void navigate(int scanCode);
++
++    void resetNavigation();
++    void navigateToFirstMenu();
++
++    struct MUNavigationSystemState {
++        std::string sectionName;
++        std::string panelName;
++        std::string controlName;
++    };
++
++    void saveMUNavigationSystemState();
++    void restoreMUNavigationSystemState();
++
++    void activateHighlightedMenu();
++
++    QString highlightedMenuId() const;
++    QString openedMenuId() const;
++
++    QString menuItemId(const muse::uicomponents::MenuItemList& items, const QSet<int>& activatePossibleKeys);
++
++    QString m_highlightedMenuId;
++    QString m_openedMenuId;
++
++    bool m_needActivateHighlight = false;
++    std::optional<MUNavigationSystemState> m_lastActiveMUNavigationState;
++    bool m_needActivateLastMUNavigationControl = false;
++
++    QWindow* m_appWindow = nullptr;
++    QRect m_appMenuAreaRect;
++    QRect m_openedMenuAreaRect;
++};
++}
++
++#endif // MU_APPSHELL_NAVIGABLEAPPMENUMODEL_H
+diff --git a/src/appshell_web/view/notationpagemodel.cpp b/src/appshell_web/view/notationpagemodel.cpp
+new file mode 100644
+index 0000000000..d097fb7c09
+--- /dev/null
++++ b/src/appshell_web/view/notationpagemodel.cpp
+@@ -0,0 +1,315 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#include "notationpagemodel.h"
++
++#include "internal/applicationuiactions.h"
++#include "dockwindow/idockwindow.h"
++
++#include "async/async.h"
++
++#include "log.h"
++
++using namespace mu::appshell;
++using namespace mu::notation;
++using namespace muse::actions;
++
++NotationPageModel::NotationPageModel(QObject* parent)
++    : QObject(parent), muse::Injectable(muse::iocCtxForQmlObject(this))
++{
++}
++
++bool NotationPageModel::isNavigatorVisible() const
++{
++    return configuration()->isNotationNavigatorVisible();
++}
++
++bool NotationPageModel::isBraillePanelVisible() const
++{
++    return brailleConfiguration()->braillePanelEnabled();
++}
++
++void NotationPageModel::init()
++{
++    TRACEFUNC;
++
++    for (const ActionCode& actionCode : ApplicationUiActions::toggleDockActions().keys()) {
++        DockName dockName = ApplicationUiActions::toggleDockActions()[actionCode];
++        dispatcher()->reg(this, actionCode, [=]() { toggleDock(dockName); });
++    }
++
++    globalContext()->currentNotationChanged().onNotify(this, [this]() {
++        onNotationChanged();
++    });
++
++    brailleConfiguration()->braillePanelEnabledChanged().onNotify(this, [this]() {
++        emit isBraillePanelVisibleChanged();
++    });
++
++    onNotationChanged();
++
++    updateDrumsetPanelVisibility();
++    updatePercussionPanelVisibility();
++
++    notationConfiguration()->useNewPercussionPanelChanged().onNotify(this, [this]() {
++        updateDrumsetPanelVisibility();
++        updatePercussionPanelVisibility();
++    });
++
++    notationConfiguration()->percussionPanelAutoShowModeChanged().onNotify(this, [this]() {
++        updatePercussionPanelVisibility();
++    });
++}
++
++QString NotationPageModel::notationToolBarName() const
++{
++    return NOTATION_TOOLBAR_NAME;
++}
++
++QString NotationPageModel::playbackToolBarName() const
++{
++    return PLAYBACK_TOOLBAR_NAME;
++}
++
++QString NotationPageModel::undoRedoToolBarName() const
++{
++    return UNDO_REDO_TOOLBAR_NAME;
++}
++
++QString NotationPageModel::noteInputBarName() const
++{
++    return NOTE_INPUT_BAR_NAME;
++}
++
++QString NotationPageModel::palettesPanelName() const
++{
++    return PALETTES_PANEL_NAME;
++}
++
++QString NotationPageModel::layoutPanelName() const
++{
++    return LAYOUT_PANEL_NAME;
++}
++
++QString NotationPageModel::inspectorPanelName() const
++{
++    return INSPECTOR_PANEL_NAME;
++}
++
++QString NotationPageModel::selectionFiltersPanelName() const
++{
++    return SELECTION_FILTERS_PANEL_NAME;
++}
++
++QString NotationPageModel::undoHistoryPanelName() const
++{
++    return UNDO_HISTORY_PANEL_NAME;
++}
++
++QString NotationPageModel::mixerPanelName() const
++{
++    return MIXER_PANEL_NAME;
++}
++
++QString NotationPageModel::pianoKeyboardPanelName() const
++{
++    return PIANO_KEYBOARD_PANEL_NAME;
++}
++
++QString NotationPageModel::timelinePanelName() const
++{
++    return TIMELINE_PANEL_NAME;
++}
++
++QString NotationPageModel::drumsetPanelName() const
++{
++    return DRUMSET_PANEL_NAME;
++}
++
++QString NotationPageModel::percussionPanelName() const
++{
++    return PERCUSSION_PANEL_NAME;
++}
++
++QString NotationPageModel::statusBarName() const
++{
++    return NOTATION_STATUSBAR_NAME;
++}
++
++void NotationPageModel::onNotationChanged()
++{
++    INotationPtr notation = globalContext()->currentNotation();
++    if (!notation) {
++        return;
++    }
++
++    INotationNoteInputPtr noteInput = notation->interaction()->noteInput();
++    noteInput->stateChanged().onNotify(this, [this]() {
++        updateDrumsetPanelVisibility();
++        updatePercussionPanelVisibility();
++    });
++
++    INotationInteractionPtr notationInteraction = notation->interaction();
++    notationInteraction->selectionChanged().onNotify(this, [this]() {
++        updateDrumsetPanelVisibility();
++        updatePercussionPanelVisibility();
++    });
++}
++
++void NotationPageModel::toggleDock(const QString& name)
++{
++    if (name == NOTATION_NAVIGATOR_PANEL_NAME) {
++        configuration()->setIsNotationNavigatorVisible(!isNavigatorVisible());
++        emit isNavigatorVisibleChanged();
++        return;
++    }
++
++    if (name == NOTATION_BRAILLE_PANEL_NAME) {
++        brailleConfiguration()->setBraillePanelEnabled(!isBraillePanelVisible());
++        emit isBraillePanelVisibleChanged();
++        return;
++    }
++
++    dispatcher()->dispatch("dock-toggle", ActionData::make_arg1<QString>(name));
++}
++
++void NotationPageModel::updateDrumsetPanelVisibility()
++{
++    TRACEFUNC;
++
++    const muse::dock::IDockWindow* window = dockWindowProvider()->window();
++    if (!window) {
++        return;
++    }
++
++    auto setDrumsetPanelOpen = [this, window](bool open) {
++        if (open == window->isDockOpenAndCurrentInFrame(DRUMSET_PANEL_NAME)) {
++            return;
++        }
++
++        //! NOTE: ensure we don't dispatch it multiple times in succession
++        muse::async::Async::call(this, [=]() {
++            dispatcher()->dispatch("dock-set-open", ActionData::make_arg2<QString, bool>(DRUMSET_PANEL_NAME, open));
++        });
++    };
++
++    // This should never be open when the new percussion panel is in use...
++    if (notationConfiguration()->useNewPercussionPanel()) {
++        setDrumsetPanelOpen(false);
++        return;
++    }
++
++    const INotationPtr notation = globalContext()->currentNotation();
++    if (!notation) {
++        setDrumsetPanelOpen(false);
++        return;
++    }
++
++    const INotationNoteInputPtr noteInput = notation->interaction()->noteInput();
++    const bool shouldOpen = noteInput->isNoteInputMode() && noteInput->state().drumset() != nullptr;
++
++    setDrumsetPanelOpen(shouldOpen);
++}
++
++void NotationPageModel::updatePercussionPanelVisibility()
++{
++    TRACEFUNC;
++
++    //! NOTE: If the user is entering percussion notes with the piano keyboard, we can assume that they
++    //! don't want the percussion panel to auto-show...
++    const muse::dock::IDockWindow* window = dockWindowProvider()->window();
++    if (!window || window->isDockOpenAndCurrentInFrame(PIANO_KEYBOARD_PANEL_NAME)) {
++        return;
++    }
++
++    auto setPercussionPanelOpen = [this, window](bool open) {
++        if (open == window->isDockOpenAndCurrentInFrame(PERCUSSION_PANEL_NAME)) {
++            return;
++        }
++
++        //! NOTE: ensure we don't dispatch it multiple times in succession
++        muse::async::Async::call(this, [=]() {
++            dispatcher()->dispatch("dock-set-open", ActionData::make_arg2<QString, bool>(PERCUSSION_PANEL_NAME, open));
++        });
++    };
++
++    // This should never be open when the old drumset panel is in use...
++    if (!notationConfiguration()->useNewPercussionPanel()) {
++        setPercussionPanelOpen(false);
++        return;
++    }
++
++    const PercussionPanelAutoShowMode autoShowMode = notationConfiguration()->percussionPanelAutoShowMode();
++    const INotationPtr notation = globalContext()->currentNotation();
++    if (!notation || !notation->elements() || autoShowMode == PercussionPanelAutoShowMode::NEVER) {
++        return;
++    }
++
++    const INotationNoteInputPtr noteInput = notation->interaction()->noteInput();
++    const bool autoClose = notationConfiguration()->autoClosePercussionPanel();
++    if (noteInput && !noteInput->isNoteInputMode() && autoShowMode == PercussionPanelAutoShowMode::UNPITCHED_STAFF_NOTE_INPUT) {
++        if (autoClose) {
++            setPercussionPanelOpen(false);
++        }
++        return;
++    }
++
++    const mu::engraving::Score* score = notation->elements()->msScore();
++    const INotationSelectionPtr selection = notation->interaction()->selection();
++    if (!score || !selection || selection->isNone()) {
++        if (autoClose) {
++            setPercussionPanelOpen(false);
++        }
++        return;
++    }
++
++    if (selection->isRange()) {
++        const INotationSelectionRangePtr rangeSelection = selection->range();
++        if (!rangeSelection) {
++            if (autoClose) {
++                setPercussionPanelOpen(false);
++            }
++            return;
++        }
++        for (const Part* p : rangeSelection->selectedParts()) {
++            if (p->hasDrumStaff()) {
++                continue;
++            }
++            if (autoClose) {
++                setPercussionPanelOpen(false);
++            }
++            return;
++        }
++    } else {
++        for (const EngravingItem* e : selection->elements()) {
++            const Staff* staff = e->staff();
++            if (staff && staff->isDrumStaff(e->tick())) {
++                continue;
++            }
++            if (autoClose) {
++                setPercussionPanelOpen(false);
++            }
++            return;
++        }
++    }
++
++    setPercussionPanelOpen(true);
++}
+diff --git a/src/appshell_web/view/notationpagemodel.h b/src/appshell_web/view/notationpagemodel.h
+new file mode 100644
+index 0000000000..af3c6e6d47
+--- /dev/null
++++ b/src/appshell_web/view/notationpagemodel.h
+@@ -0,0 +1,93 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#ifndef MU_APPSHELL_NOTATIONPAGEMODEL_H
++#define MU_APPSHELL_NOTATIONPAGEMODEL_H
++
++#include <QQuickItem>
++
++#include "modularity/ioc.h"
++#include "async/asyncable.h"
++#include "actions/actionable.h"
++#include "actions/iactionsdispatcher.h"
++#include "context/iglobalcontext.h"
++#include "iappshellconfiguration.h"
++#include "notation/inotationconfiguration.h"
++#include "braille/ibrailleconfiguration.h"
++#include "dockwindow/idockwindowprovider.h"
++
++namespace mu::appshell {
++class NotationPageModel : public QObject, public muse::Injectable, public muse::async::Asyncable, public muse::actions::Actionable
++{
++    Q_OBJECT
++
++    Q_PROPERTY(bool isNavigatorVisible READ isNavigatorVisible NOTIFY isNavigatorVisibleChanged)
++    Q_PROPERTY(bool isBraillePanelVisible READ isBraillePanelVisible NOTIFY isBraillePanelVisibleChanged)
++
++    muse::Inject<muse::actions::IActionsDispatcher> dispatcher = { this };
++    muse::Inject<context::IGlobalContext> globalContext = { this };
++    muse::Inject<IAppShellConfiguration> configuration = { this };
++    muse::Inject<notation::INotationConfiguration> notationConfiguration = { this };
++    muse::Inject<braille::IBrailleConfiguration> brailleConfiguration = { this };
++    muse::Inject<muse::dock::IDockWindowProvider> dockWindowProvider = { this };
++
++public:
++    explicit NotationPageModel(QObject* parent = nullptr);
++
++    bool isNavigatorVisible() const;
++    bool isBraillePanelVisible() const;
++
++    Q_INVOKABLE void init();
++
++    Q_INVOKABLE QString notationToolBarName() const;
++    Q_INVOKABLE QString playbackToolBarName() const;
++    Q_INVOKABLE QString undoRedoToolBarName() const;
++    Q_INVOKABLE QString noteInputBarName() const;
++
++    Q_INVOKABLE QString palettesPanelName() const;
++    Q_INVOKABLE QString layoutPanelName() const;
++    Q_INVOKABLE QString inspectorPanelName() const;
++    Q_INVOKABLE QString selectionFiltersPanelName() const;
++    Q_INVOKABLE QString undoHistoryPanelName() const;
++
++    Q_INVOKABLE QString mixerPanelName() const;
++    Q_INVOKABLE QString pianoKeyboardPanelName() const;
++    Q_INVOKABLE QString timelinePanelName() const;
++    Q_INVOKABLE QString drumsetPanelName() const;
++    Q_INVOKABLE QString percussionPanelName() const;
++
++    Q_INVOKABLE QString statusBarName() const;
++
++signals:
++    void isNavigatorVisibleChanged();
++    void isBraillePanelVisibleChanged();
++
++private:
++    void onNotationChanged();
++
++    void toggleDock(const QString& name);
++
++    void updateDrumsetPanelVisibility();
++    void updatePercussionPanelVisibility();
++};
++}
++
++#endif // MU_APPSHELL_NOTATIONPAGEMODEL_H
+diff --git a/src/appshell_web/view/notationstatusbarmodel.cpp b/src/appshell_web/view/notationstatusbarmodel.cpp
+new file mode 100644
+index 0000000000..ae13865011
+--- /dev/null
++++ b/src/appshell_web/view/notationstatusbarmodel.cpp
+@@ -0,0 +1,466 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include "notationstatusbarmodel.h"
++
++#include "types/translatablestring.h"
++
++#include "muse_framework_config.h"
++
++#ifdef MUSE_MODULE_WORKSPACE
++#include "workspace/view/workspacesmenumodel.h"
++#endif
++
++#include "defer.h"
++#include "log.h"
++
++using namespace mu::appshell;
++using namespace mu::notation;
++using namespace muse;
++using namespace muse::actions;
++using namespace muse::ui;
++using namespace muse::uicomponents;
++using namespace muse::workspace;
++
++static const QString TITLE_KEY("title");
++static const QString ICON_KEY("icon");
++static const QString SELECTABLE_KEY("selectable");
++static const QString SELECTED_KEY("selected");
++static const QString TYPE_KEY("type");
++static const QString ID_KEY("id");
++static const QString VALUE_KEY("value");
++
++static const ActionCode TOGGLE_CONCERT_PITCH_CODE("concert-pitch");
++static const ActionCode SELECT_WORKSPACE_CODE("configure-workspaces");
++
++static constexpr int MIN_DISPLAYED_ZOOM_PERCENTAGE = 25;
++
++static const std::map<ViewMode, ActionCode> ALL_VIEW_MODE_MAP {
++    { ViewMode::PAGE, "view-mode-page" },
++    { ViewMode::LINE, "view-mode-continuous" },
++    { ViewMode::SYSTEM, "view-mode-single" },
++    { ViewMode::FLOAT, "view-mode-float" },
++};
++
++static ActionCode zoomTypeToActionCode(ZoomType type)
++{
++    switch (type) {
++    case ZoomType::Percentage: return "zoom-x-percent";
++    case ZoomType::PageWidth: return "zoom-page-width";
++    case ZoomType::WholePage: return "zoom-whole-page";
++    case ZoomType::TwoPages: return "zoom-two-pages";
++    }
++
++    return "";
++}
++
++NotationStatusBarModel::NotationStatusBarModel(QObject* parent)
++    : QObject(parent), muse::Injectable(muse::iocCtxForQmlObject(this))
++{
++#ifdef MUSE_MODULE_WORKSPACE
++    m_workspacesMenuModel = std::make_shared<WorkspacesMenuModel>(this);
++#endif
++}
++
++void NotationStatusBarModel::classBegin()
++{
++    TRACEFUNC;
++
++    m_concertPitchItem = makeMenuItem(TOGGLE_CONCERT_PITCH_CODE);
++    m_currentWorkspaceItem = makeMenuItem(SELECT_WORKSPACE_CODE);
++
++    onCurrentNotationChanged();
++    context()->currentNotationChanged().onNotify(this, [this]() {
++        onCurrentNotationChanged();
++    });
++
++#ifdef MUSE_MODULE_WORKSPACE
++    m_workspacesMenuModel->load();
++    connect(m_workspacesMenuModel.get(), &WorkspacesMenuModel::itemsChanged, this, [this]() {
++        updateCurrentWorkspaceItem();
++    });
++    workspaceConfiguration()->currentWorkspaceNameChanged().onReceive(this, [this](const std::string&){
++        updateCurrentWorkspaceItem();
++    });
++#endif
++
++    updateCurrentWorkspaceItem();
++}
++
++QString NotationStatusBarModel::accessibilityInfo() const
++{
++    return accessibility() ? QString::fromStdString(accessibility()->accessibilityInfo().val) : QString();
++}
++
++MenuItem* NotationStatusBarModel::concertPitchItem()
++{
++    return m_concertPitchItem;
++}
++
++void NotationStatusBarModel::updateConcertPitchItem()
++{
++    UiActionState state;
++    state.enabled = notation() ? true : false;
++    state.checked = notation() ? notation()->style()->styleValue(StyleId::concertPitch).toBool() : false;
++    m_concertPitchItem->setState(state);
++}
++
++MenuItem* NotationStatusBarModel::currentWorkspaceItem()
++{
++    return m_currentWorkspaceItem;
++}
++
++void NotationStatusBarModel::updateCurrentWorkspaceItem()
++{
++    m_currentWorkspaceItem->setTitle(
++        muse::TranslatableString::untranslatable("%1 %2")
++        .arg(muse::TranslatableString("workspace", "Workspace:"),
++             String::fromStdString(workspaceConfiguration()->currentWorkspaceName())));
++
++#ifdef MUSE_MODULE_WORKSPACE
++    m_currentWorkspaceItem->setSubitems(m_workspacesMenuModel->items());
++#endif
++}
++
++MenuItem* NotationStatusBarModel::makeMenuItem(const ActionCode& actionCode)
++{
++    MenuItem* item = new MenuItem(actionsRegister()->action(actionCode), this);
++    item->setId(QString::fromStdString(item->action().code));
++    item->setState(actionsRegister()->actionState(actionCode));
++
++    return item;
++}
++
++MenuItem* NotationStatusBarModel::currentViewMode()
++{
++    ViewMode viewMode = notation() ? notation()->viewMode() : ViewMode::PAGE;
++
++    for (MenuItem* modeItem : m_availableViewModeList) {
++        ViewMode mode = muse::key(ALL_VIEW_MODE_MAP, modeItem->id().toStdString());
++
++        if (mode == viewMode) {
++            if (viewMode == ViewMode::LINE || viewMode == ViewMode::SYSTEM) {
++                // In continuous view, we don't want to see "horizontal" or "vertical" (those should only be visible in the menu)
++                modeItem->setTitle(muse::TranslatableString("notation", "Continuous view"));
++            }
++
++            return modeItem;
++        }
++    }
++
++    return nullptr;
++}
++
++void NotationStatusBarModel::initAvailableViewModeList()
++{
++    TRACEFUNC;
++
++    qDeleteAll(m_availableViewModeList);
++    m_availableViewModeList.clear();
++
++    DEFER {
++        emit availableViewModeListChanged();
++        emit currentViewModeChanged();
++    };
++
++    if (!notation()) {
++        return;
++    }
++
++    ViewMode currentViewMode = notation()->viewMode();
++
++    for (const auto& pair: ALL_VIEW_MODE_MAP) {
++        if (pair.first == ViewMode::FLOAT && !globalConfiguration()->devModeEnabled()) {
++            continue;
++        }
++
++        const UiAction& action = actionsRegister()->action(pair.second);
++        MenuItem* viewModeItem = new MenuItem(action, this);
++
++        UiActionState state;
++        state.enabled = true;
++        viewModeItem->setState(state);
++
++        viewModeItem->setId(QString::fromStdString(pair.second));
++        viewModeItem->setSelectable(true);
++        viewModeItem->setSelected(currentViewMode == pair.first);
++
++        m_availableViewModeList << viewModeItem;
++    }
++}
++
++bool NotationStatusBarModel::zoomEnabled() const
++{
++    return notation() != nullptr;
++}
++
++int NotationStatusBarModel::currentZoomPercentage() const
++{
++    if (!notation()) {
++        return 100;
++    }
++
++    return notation()->viewState()->zoomPercentage().val;
++}
++
++void NotationStatusBarModel::setCurrentZoomPercentage(int zoomPercentage)
++{
++    if (zoomPercentage == currentZoomPercentage()) {
++        return;
++    }
++
++    dispatch(zoomTypeToActionCode(ZoomType::Percentage), ActionData::make_arg1<int>(zoomPercentage));
++}
++
++ZoomType NotationStatusBarModel::currentZoomType() const
++{
++    if (!notation()) {
++        return ZoomType::Percentage;
++    }
++
++    return notation()->viewState()->zoomType().val;
++}
++
++void NotationStatusBarModel::onCurrentNotationChanged()
++{
++    emit zoomEnabledChanged();
++    updateConcertPitchItem();
++
++    initAvailableViewModeList();
++    initAvailableZoomList();
++
++    if (!notation()) {
++        return;
++    }
++
++    notation()->undoStack()->changesChannel().onReceive(this, [this](const mu::engraving::ScoreChangesRange& range) {
++        if (muse::contains(range.changedStyleIdSet, mu::engraving::Sid::concertPitch)) {
++            updateConcertPitchItem();
++        }
++    });
++
++    notation()->viewModeChanged().onNotify(this, [this]() {
++        initAvailableViewModeList();
++    });
++
++    notation()->viewState()->zoomPercentage().ch.onReceive(this, [this](int) {
++        initAvailableZoomList();
++    });
++
++    notation()->viewState()->zoomType().ch.onReceive(this, [this](ZoomType) {
++        initAvailableZoomList();
++    });
++
++    listenChangesInAccessibility();
++}
++
++void NotationStatusBarModel::listenChangesInAccessibility()
++{
++    if (!accessibility()) {
++        return;
++    }
++
++    emit accessibilityInfoChanged();
++
++    accessibility()->accessibilityInfo().ch.onReceive(this, [this](const std::string&) {
++        emit accessibilityInfoChanged();
++    });
++}
++
++void NotationStatusBarModel::toggleConcertPitch()
++{
++    dispatch(TOGGLE_CONCERT_PITCH_CODE);
++}
++
++void NotationStatusBarModel::setCurrentViewMode(const QString& modeCode)
++{
++    dispatch(codeFromQString(modeCode));
++}
++
++void NotationStatusBarModel::initAvailableZoomList()
++{
++    TRACEFUNC;
++
++    qDeleteAll(m_availableZoomList);
++    m_availableZoomList.clear();
++
++    DEFER {
++        emit availableZoomListChanged();
++        emit currentZoomPercentageChanged();
++    };
++
++    if (!notation()) {
++        return;
++    }
++
++    int currZoomPercentage = currentZoomPercentage();
++    ZoomType currZoomType = currentZoomType();
++
++    auto zoomPercentageTitle = [](int percentage) {
++        return muse::TranslatableString::untranslatable("%1%").arg(percentage);
++    };
++
++    auto buildZoomItem = [=](ZoomType type, const muse::TranslatableString& title = {}, int value = 0) {
++        MenuItem* menuItem = new MenuItem(this);
++        menuItem->setId(QString::number(static_cast<int>(type)) + QString::number(value));
++
++        UiAction action;
++        action.title = title.isEmpty() ? zoomTypeTitle(type) : title;
++        menuItem->setAction(action);
++
++        UiActionState state;
++        state.enabled = true;
++        menuItem->setState(state);
++
++        menuItem->setSelectable(true);
++        if (currZoomType == type) {
++            menuItem->setSelected(type == ZoomType::Percentage ? value == currZoomPercentage : true);
++        }
++
++        menuItem->setArgs(ActionData::make_arg2<ZoomType, int>(type, value));
++
++        return menuItem;
++    };
++
++    QList<int> possibleZoomList = possibleZoomPercentageList();
++
++    for (int zoom : possibleZoomList) {
++        m_availableZoomList << buildZoomItem(ZoomType::Percentage, zoomPercentageTitle(zoom), zoom);
++    }
++
++    m_availableZoomList << buildZoomItem(ZoomType::PageWidth);
++    m_availableZoomList << buildZoomItem(ZoomType::WholePage);
++    m_availableZoomList << buildZoomItem(ZoomType::TwoPages);
++
++    bool isCustomZoom = currZoomType == ZoomType::Percentage && !possibleZoomList.contains(currZoomPercentage);
++    if (isCustomZoom) {
++        MenuItem* customZoom = buildZoomItem(ZoomType::Percentage, zoomPercentageTitle(currZoomPercentage), currZoomPercentage);
++        customZoom->setSelected(true);
++        m_availableZoomList << customZoom;
++    }
++}
++
++void NotationStatusBarModel::setCurrentZoom(const QString& zoomId)
++{
++    int zoomIndex = -1;
++    for (int i = 0; i < m_availableZoomList.size(); ++i) {
++        const MenuItem* zoomItem = m_availableZoomList[i];
++        if (zoomItem->id() == zoomId) {
++            zoomIndex = i;
++            break;
++        }
++    }
++
++    if (zoomIndex < 0 || zoomIndex >= m_availableZoomList.size()) {
++        return;
++    }
++
++    const MenuItem* zoom = m_availableZoomList[zoomIndex];
++    ZoomType type = zoom->args().arg<ZoomType>(0);
++    int value = zoom->args().arg<int>(1);
++
++    emit availableZoomListChanged();
++
++    dispatch(zoomTypeToActionCode(type), ActionData::make_arg1<int>(value));
++}
++
++int NotationStatusBarModel::minZoomPercentage() const
++{
++    return 5;
++}
++
++int NotationStatusBarModel::maxZoomPercentage() const
++{
++    return possibleZoomPercentageList().last();
++}
++
++void NotationStatusBarModel::zoomIn()
++{
++    dispatch("zoomin");
++}
++
++void NotationStatusBarModel::zoomOut()
++{
++    dispatch("zoomout");
++}
++
++void NotationStatusBarModel::handleAction(const QString& actionCode)
++{
++    dispatch(codeFromQString(actionCode));
++}
++
++void NotationStatusBarModel::handleWorkspacesMenuItem(const QString& itemId)
++{
++#ifdef MUSE_MODULE_WORKSPACE
++    m_workspacesMenuModel->handleMenuItem(itemId);
++#else
++    UNUSED(itemId);
++#endif
++}
++
++INotationPtr NotationStatusBarModel::notation() const
++{
++    return context()->currentNotation();
++}
++
++INotationAccessibilityPtr NotationStatusBarModel::accessibility() const
++{
++    return notation() ? notation()->accessibility() : nullptr;
++}
++
++void NotationStatusBarModel::dispatch(const ActionCode& code, const ActionData& args)
++{
++    dispatcher()->dispatch(code, args);
++}
++
++QList<int> NotationStatusBarModel::possibleZoomPercentageList() const
++{
++    QList<int> result;
++
++    for (int zoom : notationConfiguration()->possibleZoomPercentageList()) {
++        if (zoom >= MIN_DISPLAYED_ZOOM_PERCENTAGE) {
++            result << zoom;
++        }
++    }
++
++    return result;
++}
++
++QVariantList NotationStatusBarModel::availableViewModeList_property()
++{
++    return menuItemListToVariantList(m_availableViewModeList);
++}
++
++QVariantList NotationStatusBarModel::availableZoomList_property()
++{
++    return menuItemListToVariantList(m_availableZoomList);
++}
++
++QVariantList NotationStatusBarModel::menuItemListToVariantList(const MenuItemList& list) const
++{
++    QVariantList result;
++    for (MenuItem* item: list) {
++        result << QVariant::fromValue(item);
++    }
++
++    return result;
++}
+diff --git a/src/appshell_web/view/notationstatusbarmodel.h b/src/appshell_web/view/notationstatusbarmodel.h
+new file mode 100644
+index 0000000000..511523c69e
+--- /dev/null
++++ b/src/appshell_web/view/notationstatusbarmodel.h
+@@ -0,0 +1,143 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2021 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#ifndef MU_NOTATION_NOTATIONSTATUSBARMODEL_H
++#define MU_NOTATION_NOTATIONSTATUSBARMODEL_H
++
++#include <QObject>
++#include <QQmlParserStatus>
++
++#include "async/asyncable.h"
++#include "actions/actionable.h"
++
++#include "uicomponents/view/menuitem.h"
++#include "uicomponents/view/abstractmenumodel.h"
++
++#include "modularity/ioc.h"
++#include "actions/iactionsdispatcher.h"
++#include "ui/iuiactionsregister.h"
++#include "workspace/iworkspaceconfiguration.h"
++#include "notation/inotationconfiguration.h"
++#include "context/iglobalcontext.h"
++
++#include "notation/notationtypes.h"
++
++#include "global/iglobalconfiguration.h"
++
++namespace mu::appshell {
++class NotationStatusBarModel : public QObject, public QQmlParserStatus, public muse::Injectable, public muse::async::Asyncable,
++    public muse::actions::Actionable
++{
++    Q_OBJECT
++    Q_INTERFACES(QQmlParserStatus)
++
++    Q_PROPERTY(QString accessibilityInfo READ accessibilityInfo NOTIFY accessibilityInfoChanged)
++    Q_PROPERTY(muse::uicomponents::MenuItem * currentWorkspaceItem READ currentWorkspaceItem CONSTANT)
++    Q_PROPERTY(muse::uicomponents::MenuItem * concertPitchItem READ concertPitchItem CONSTANT)
++    Q_PROPERTY(muse::uicomponents::MenuItem * currentViewMode READ currentViewMode NOTIFY currentViewModeChanged)
++    Q_PROPERTY(bool zoomEnabled READ zoomEnabled NOTIFY zoomEnabledChanged)
++    Q_PROPERTY(QVariantList availableViewModeList READ availableViewModeList_property NOTIFY availableViewModeListChanged)
++    Q_PROPERTY(QVariantList availableZoomList READ availableZoomList_property NOTIFY availableZoomListChanged)
++    Q_PROPERTY(int currentZoomPercentage READ currentZoomPercentage WRITE setCurrentZoomPercentage NOTIFY currentZoomPercentageChanged)
++
++    muse::Inject<context::IGlobalContext> context = { this };
++    muse::Inject<muse::actions::IActionsDispatcher> dispatcher = { this };
++    muse::Inject<muse::ui::IUiActionsRegister> actionsRegister = { this };
++    muse::Inject<muse::workspace::IWorkspaceConfiguration> workspaceConfiguration = { this };
++    muse::Inject<notation::INotationConfiguration> notationConfiguration = { this };
++    muse::Inject<muse::IGlobalConfiguration> globalConfiguration = { this };
++
++public:
++    explicit NotationStatusBarModel(QObject* parent = nullptr);
++
++    QString accessibilityInfo() const;
++    muse::uicomponents::MenuItem* currentWorkspaceItem();
++    muse::uicomponents::MenuItem* concertPitchItem();
++    muse::uicomponents::MenuItem* currentViewMode();
++    bool zoomEnabled() const;
++    int currentZoomPercentage() const;
++
++    Q_INVOKABLE void toggleConcertPitch();
++    Q_INVOKABLE void setCurrentViewMode(const QString& modeCode);
++
++    Q_INVOKABLE int minZoomPercentage() const;
++    Q_INVOKABLE int maxZoomPercentage() const;
++    Q_INVOKABLE void setCurrentZoom(const QString& zoomId);
++    Q_INVOKABLE void zoomIn();
++    Q_INVOKABLE void zoomOut();
++
++    Q_INVOKABLE void handleAction(const QString& actionCode);
++    Q_INVOKABLE void handleWorkspacesMenuItem(const QString& itemId);
++
++public slots:
++    void setCurrentZoomPercentage(int zoomPercentage);
++
++signals:
++    void accessibilityInfoChanged();
++    void currentWorkspaceActionChanged();
++    void concertPitchActionChanged();
++    void currentViewModeChanged();
++    void availableViewModeListChanged();
++    void zoomEnabledChanged();
++    void availableZoomListChanged();
++    void currentZoomPercentageChanged();
++
++private:
++    void classBegin() override;
++    void componentComplete() override {}
++
++    notation::INotationPtr notation() const;
++    notation::INotationAccessibilityPtr accessibility() const;
++
++    void initAvailableViewModeList();
++    void initAvailableZoomList();
++
++    muse::uicomponents::MenuItem* makeMenuItem(const muse::actions::ActionCode& actionCode);
++
++    void updateConcertPitchItem();
++    void updateCurrentWorkspaceItem();
++
++    void dispatch(const muse::actions::ActionCode& code, const muse::actions::ActionData& args = muse::actions::ActionData());
++
++    void onCurrentNotationChanged();
++
++    notation::ZoomType currentZoomType() const;
++
++    void listenChangesInAccessibility();
++
++    QList<int> possibleZoomPercentageList() const;
++
++    QVariantList availableViewModeList_property();
++    QVariantList availableZoomList_property();
++
++    QVariantList menuItemListToVariantList(const muse::uicomponents::MenuItemList& list) const;
++
++    muse::uicomponents::MenuItem* m_currentWorkspaceItem = nullptr;
++    muse::uicomponents::MenuItem* m_concertPitchItem = nullptr;
++    muse::uicomponents::MenuItemList m_availableViewModeList;
++    muse::uicomponents::MenuItemList m_availableZoomList;
++
++    std::shared_ptr<muse::uicomponents::AbstractMenuModel> m_workspacesMenuModel;
++};
++}
++
++#endif // MU_NOTATION_NOTATIONSTATUSBARMODEL_H
+diff --git a/src/palette/view/widgets/specialcharactersdialog.cpp b/src/palette/view/widgets/specialcharactersdialog.cpp
+index 2fe07bdb8f..96c0f6960f 100644
+--- a/src/palette/view/widgets/specialcharactersdialog.cpp
++++ b/src/palette/view/widgets/specialcharactersdialog.cpp
+@@ -712,7 +712,7 @@ void SpecialCharactersDialog::populateUnicode()
+         std::shared_ptr<FSymbol> fs = std::make_shared<FSymbol>(gpaletteScore->dummy());
+         fs->setCode(code);
+         fs->setFont(m_font);
+-        m_pUnicode->appendElement(fs, QString("0x%1").arg(code, 5, 16, QLatin1Char('0')));
++        m_pUnicode->appendElement(fs, QString("0x%1").arg(static_cast<int>(code), 5, 16, u'0'));
+     }
+ }
+ 
+diff --git a/src/project/inotationproject.h b/src/project/inotationproject.h
+index d8391890a2..e1c1eafa3a 100644
+--- a/src/project/inotationproject.h
++++ b/src/project/inotationproject.h
+@@ -71,6 +71,7 @@ public:
+ 
+     virtual muse::Ret save(
+         const muse::io::path_t& path = muse::io::path_t(), SaveMode saveMode = SaveMode::Save, bool createBackup = true) = 0;
++    virtual muse::async::Channel<muse::io::path_t, SaveMode> saveComplited() const { return {}; }
+     virtual muse::Ret writeToDevice(QIODevice* device) = 0;
+ 
+     virtual ProjectMeta metaInfo() const = 0;
+diff --git a/src/project/internal/notationproject.cpp b/src/project/internal/notationproject.cpp
+index 1c52bbf7df..af7492f75f 100644
+--- a/src/project/internal/notationproject.cpp
++++ b/src/project/internal/notationproject.cpp
+@@ -489,6 +489,7 @@ Ret NotationProject::save(const muse::io::path_t& path, SaveMode saveMode, bool
+             if (saveMode != SaveMode::SaveCopy) {
+                 markAsSaved(savePath);
+             }
++            m_saveComplited.send(savePath, saveMode);
+         }
+ 
+         return ret;
+diff --git a/src/project/internal/notationproject.h b/src/project/internal/notationproject.h
+index c04767288a..60613a16ca 100644
+--- a/src/project/internal/notationproject.h
++++ b/src/project/internal/notationproject.h
+@@ -96,6 +96,7 @@ public:
+ 
+     muse::Ret save(
+         const muse::io::path_t& path = muse::io::path_t(), SaveMode saveMode = SaveMode::Save, bool createBackup = true) override;
++    muse::async::Channel<muse::io::path_t, SaveMode> saveComplited() const override { return m_saveComplited; }
+     muse::Ret writeToDevice(QIODevice* device) override;
+ 
+     ProjectMeta metaInfo() const override;
+@@ -135,6 +136,7 @@ private:
+     muse::io::path_t m_path;
+     muse::async::Notification m_pathChanged;
+     muse::async::Notification m_displayNameChanged;
++    muse::async::Channel<muse::io::path_t, SaveMode> m_saveComplited;
+ 
+     muse::async::Notification m_needSaveNotification;
+ 
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+index 87954fbc13..3c138a47e6 100644
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -229,6 +229,7 @@ Ret ProjectActionsController::openProject(const muse::io::path_t& givenPath, con
+         return make_ret(Ret::Code::UnknownError);
+     }
+ 
++#ifndef Q_OS_WASM
+     //! Step 2. If the project is already open in the current window, then just switch to showing the notation
+     if (isProjectOpened(actualPath)) {
+         return doFinishOpenProject();
+@@ -253,6 +254,11 @@ Ret ProjectActionsController::openProject(const muse::io::path_t& givenPath, con
+         multiInstancesProvider()->openNewAppInstance(args);
+         return make_ret(Ret::Code::Ok);
+     }
++#else
++    if (globalContext()->currentProject()) {
++        globalContext()->setCurrentProject(nullptr);
++    }
++#endif
+ 
+     //! Step 5. If it's a cloud project, download the latest version
+     if (configuration()->isCloudProject(actualPath) && !configuration()->isLegacyCloudProject(actualPath)) {
+@@ -731,6 +737,10 @@ bool ProjectActionsController::closeOpenedProject(bool quitApp)
+ 
+ IInteractive::Button ProjectActionsController::askAboutSavingScore(INotationProjectPtr project)
+ {
++#ifdef Q_OS_WASM
++    UNUSED(project);
++    return IInteractive::Button::DontSave;
++#else
+     std::string title = muse::qtrc("project", "Do you want to save changes to the score “%1” before closing?")
+                         .arg(project->displayName()).toStdString();
+ 
+@@ -743,6 +753,7 @@ IInteractive::Button ProjectActionsController::askAboutSavingScore(INotationProj
+     }, IInteractive::Button::Save);
+ 
+     return result.standardButton();
++#endif
+ }
+ 
+ Ret ProjectActionsController::canSaveProject() const
+@@ -787,6 +798,16 @@ bool ProjectActionsController::saveProject(SaveMode saveMode, SaveLocationType s
+ 
+     INotationProjectPtr project = currentNotationProject();
+ 
++#ifdef Q_OS_WASM
++    if (saveMode == SaveMode::Save) {
++        muse::io::path_t webPath = project->path();
++        if (webPath.empty() || project->isNewlyCreated()) {
++            webPath = "/mu/temp/current.mscz";
++        }
++        return saveProjectAt(SaveLocation(SaveLocationType::Local, webPath), saveMode, force);
++    }
++#endif
++
+     if (saveMode == SaveMode::Save && !project->isNewlyCreated()) {
+         if (project->isCloudProject()) {
+             return saveProjectAt(SaveLocation(SaveLocationType::Cloud, project->cloudInfo()));
+diff --git a/src/webbridge/CMakeLists.txt b/src/webbridge/CMakeLists.txt
+new file mode 100644
+index 0000000000..7b2c44ece6
+--- /dev/null
++++ b/src/webbridge/CMakeLists.txt
+@@ -0,0 +1,13 @@
++# SPDX-License-Identifier: GPL-3.0-only
++declare_module(webbridge)
++
++set(MODULE_SRC
++    ${CMAKE_CURRENT_LIST_DIR}/webbridgemodule.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/webbridgemodule.h
++    ${CMAKE_CURRENT_LIST_DIR}/webapi.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/webapi.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/webinteractive.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/webinteractive.h
++    )
++
++setup_module()
+diff --git a/src/webbridge/distr/muapi.js b/src/webbridge/distr/muapi.js
+new file mode 100644
+index 0000000000..1a5cf527af
+--- /dev/null
++++ b/src/webbridge/distr/muapi.js
+@@ -0,0 +1,29 @@
++import MuImpl from "./muimpl.js"
++
++const MuApi = {
++    // Load / save score
++    loadScoreFile: MuImpl.loadScoreFile.bind(MuImpl),
++    loadScoreData: MuImpl.loadScoreData.bind(MuImpl),
++    saveScoreData: MuImpl.saveScoreData.bind(MuImpl),
++}
++
++async function createMuApi(config) {
++    MuApi.Module = await MuImpl.loadModule(config)
++    MuImpl.Module = MuApi.Module
++
++    MuApi.Module.onProjectSaved = function(data) {
++        const copy = new Uint8Array(data)
++        if (MuImpl._pendingSaveResolve) {
++            const resolve = MuImpl._pendingSaveResolve
++            MuImpl._pendingSaveResolve = null
++            resolve(copy)
++        }
++        if (config.onProjectSaved) {
++            config.onProjectSaved(copy)
++        }
++    }
++
++    return MuApi
++}
++
++export default createMuApi;
+diff --git a/src/webbridge/distr/muimpl.js b/src/webbridge/distr/muimpl.js
+new file mode 100644
+index 0000000000..bc0879cdd8
+--- /dev/null
++++ b/src/webbridge/distr/muimpl.js
+@@ -0,0 +1,77 @@
++import qtLoad from "./qtloader.js";
++
++function setupInternalCallbacks(Module) {
++    Module.openFileDialog = function(callback) {
++        const input = document.createElement('input');
++        input.type = 'file';
++        input.accept = '.mscz,.mscx';
++        input.onchange = (e) => {
++            const file = e.target.files[0];
++            if (!file) return;
++            const fileName = file.name;
++            const reader = new FileReader();
++            reader.onload = (ev) => {
++                const uint8View = new Uint8Array(ev.target.result);
++                callback(fileName, uint8View);
++            };
++            reader.readAsArrayBuffer(file);
++        };
++        input.click();
++    };
++}
++
++const MuImpl = {
++    Module: null,
++    _pendingSaveResolve: null,
++
++    loadModule: async function(config) {
++        const instance = await qtLoad({
++            qt: {
++                onLoaded: config.onLoaded,
++                onExit: config.onExit,
++                entryFunction: window.MuseScoreStudio_entry,
++                containerElements: [config.screen],
++            },
++            locateFile: function(path, prefix) {
++                const v = new URLSearchParams(window.location.search).get('v');
++                return (prefix || '') + path + (v ? `?v=${encodeURIComponent(v)}` : '');
++            },
++        });
++
++        setupInternalCallbacks(instance);
++        this.Module = instance;
++        return instance;
++    },
++
++    loadScoreFile: async function(file) {
++        if (!file) return;
++        const buffer = await file.arrayBuffer();
++        this.loadScoreData(new Uint8Array(buffer));
++    },
++
++    loadScoreData: function(data) {
++        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
++        const ptr = this.Module._malloc(bytes.length);
++        this.Module.HEAPU8.set(bytes, ptr);
++        this.Module._load(ptr, bytes.length);
++        this.Module._free(ptr);
++    },
++
++    saveScoreData: function(timeoutMs = 15000) {
++        return new Promise((resolve, reject) => {
++            const timer = setTimeout(() => {
++                if (this._pendingSaveResolve) {
++                    this._pendingSaveResolve = null;
++                    reject(new Error('Timed out waiting for saved .mscz bytes'));
++                }
++            }, timeoutMs);
++            this._pendingSaveResolve = (bytes) => {
++                clearTimeout(timer);
++                resolve(bytes);
++            };
++            this.Module._save();
++        });
++    },
++};
++
++export default MuImpl;
+diff --git a/src/webbridge/distr/qtloader.js b/src/webbridge/distr/qtloader.js
+new file mode 100644
+index 0000000000..c73db343d5
+--- /dev/null
++++ b/src/webbridge/distr/qtloader.js
+@@ -0,0 +1,257 @@
++// Copyright (C) 2023 The Qt Company Ltd.
++// SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
++
++/**
++ * Loads the instance of a WASM module.
++ *
++ * @param config May contain any key normally accepted by emscripten and the 'qt' extra key, with
++ *               the following sub-keys:
++ * - environment: { [name:string] : string }
++ *      environment variables set on the instance
++ * - onExit: (exitStatus: { text: string, code?: number, crashed: bool }) => void
++ *      called when the application has exited for any reason. There are two cases:
++ *      aborted: crashed is true, text contains an error message.
++ *      exited: crashed is false, code contians the exit code.
++ *
++ *      Note that by default Emscripten does not exit when main() returns. This behavior
++ *      is controlled by the EXIT_RUNTIME linker flag; set "-s EXIT_RUNTIME=1" to make
++ *      Emscripten tear down the runtime and exit when main() returns.
++ *
++ * - containerElements: HTMLDivElement[]
++ *      Array of host elements for Qt screens. Each of these elements is mapped to a QScreen on
++ *      launch.
++ * - fontDpi: number
++ *      Specifies font DPI for the instance
++ * - onLoaded: () => void
++ *      Called when the module has loaded, at the point in time where any loading placeholder
++ *      should be hidden and the application window should be shown.
++ * - entryFunction: (emscriptenConfig: object) => Promise<EmscriptenModule>
++ *      Qt always uses emscripten's MODULARIZE option. This is the MODULARIZE entry function.
++ * - module: Promise<WebAssembly.Module>
++ *      The module to create the instance from (optional). Specifying the module allows optimizing
++ *      use cases where several instances are created from a single WebAssembly source.
++ * - qtdir: string
++ *      Path to Qt installation. This path will be used for loading Qt shared libraries and plugins.
++ *      The path is set to 'qt' by default, and is relative to the path of the web page's html file.
++ *      This property is not in use when static linking is used, since this build mode includes all
++ *      libraries and plugins in the wasm file.
++ * - preload: [string]: Array of file paths to json-encoded files which specifying which files to preload.
++ *      The preloaded files will be downloaded at application startup and copied to the in-memory file
++ *      system provided by Emscripten.
++ *
++ *      Each json file must contain an array of source, destination objects:
++ *      [
++ *           {
++ *               "source": "path/to/source",
++ *               "destination": "/path/to/destination"
++ *           },
++ *           ...
++ *      ]
++ *      The source path is relative to the html file path. The destination path must be
++ *      an absolute path.
++ *
++ *      $QTDIR may be used as a placeholder for the "qtdir" configuration property (see @qtdir), for instance:
++ *          "source": "$QTDIR/plugins/imageformats/libqjpeg.so"
++ *  - localFonts.requestPermission: bool
++ *       Whether Qt should request for local fonts access permission on startup (default false).
++ *  - localFonts.familiesCollection string
++ *       Specifies a collection of local fonts to load. Possible values are:
++ *          "NoFontFamilies"      : Don't load any font families
++ *          "DefaultFontFamilies" : A subset of available font families; currently the "web-safe" fonts (default).
++ *          "AllFontFamilies"     : All local font families (not reccomended)
++ *  - localFonts.extraFamilies: [string]
++ *       Adds additional font families to be loaded at startup.
++ *
++ * @return Promise<instance: EmscriptenModule>
++ *      The promise is resolved when the module has been instantiated and its main function has been
++ *      called.
++ *
++ * @see https://github.com/DefinitelyTyped/DefinitelyTyped/blob/master/types/emscripten for
++ *      EmscriptenModule
++ */
++async function qtLoad(config)
++{
++    const throwIfEnvUsedButNotExported = (instance, config) =>
++    {
++        const environment = config.qt.environment;
++        if (!environment || Object.keys(environment).length === 0)
++            return;
++        const descriptor = Object.getOwnPropertyDescriptor(instance, 'ENV');
++        const isEnvExported = typeof descriptor.value === 'object';
++        if (!isEnvExported) {
++            throw new Error('ENV must be exported if environment variables are passed, ' +
++                            'add it to the QT_WASM_EXTRA_EXPORTED_METHODS CMake target property');
++        }
++    };
++
++    if (typeof config !== 'object')
++        throw new Error('config is required, expected an object');
++    if (typeof config.qt !== 'object')
++        throw new Error('config.qt is required, expected an object');
++    if (typeof config.qt.entryFunction !== 'function')
++        throw new Error('config.qt.entryFunction is required, expected a function');
++
++    config.qt.qtdir ??= 'qt';
++    config.qt.preload ??= [];
++
++    config.qtContainerElements = config.qt.containerElements;
++    delete config.qt.containerElements;
++    config.qtFontDpi = config.qt.fontDpi;
++    delete config.qt.fontDpi;
++
++    // Make Emscripten not call main(); this gives us more control over
++    // the startup sequence.
++    const originalNoInitialRun = config.noInitialRun;
++    const originalArguments = config.arguments;
++    config.noInitialRun = true;
++
++    // Used for rejecting a failed load's promise where emscripten itself does not allow it,
++    // like in instantiateWasm below. This allows us to throw in case of a load error instead of
++    // hanging on a promise to entry function, which emscripten unfortunately does.
++    let circuitBreakerReject;
++    const circuitBreaker = new Promise((_, reject) => { circuitBreakerReject = reject; });
++
++    // If module async getter is present, use it so that module reuse is possible.
++    if (config.qt.module) {
++        config.instantiateWasm = async (imports, successCallback) =>
++        {
++            try {
++                const module = await config.qt.module;
++                successCallback(
++                    await WebAssembly.instantiate(module, imports), module);
++            } catch (e) {
++                circuitBreakerReject(e);
++            }
++        }
++    }
++    const preloadFetchHelper = async (path) => {
++        const response = await fetch(path);
++        if (!response.ok)
++            throw new Error("Could not fetch preload file: " + path);
++        return response.json();
++    }
++    const filesToPreload = (await Promise.all(config.qt.preload.map(preloadFetchHelper))).flat();
++    const qtPreRun = (instance) => {
++        // Copy qt.environment to instance.ENV
++        throwIfEnvUsedButNotExported(instance, config);
++        for (const [name, value] of Object.entries(config.qt.environment ?? {}))
++            instance.ENV[name] = value;
++
++        // Preload files from qt.preload
++        const makeDirs = (FS, filePath) => {
++            const parts = filePath.split("/");
++            let path = "/";
++            for (let i = 0; i < parts.length - 1; ++i) {
++                const part = parts[i];
++                if (part == "")
++                    continue;
++                path += part + "/";
++                try {
++                    FS.mkdir(path);
++                } catch (error) {
++                    const EEXIST = 20;
++                    if (error.errno != EEXIST)
++                        throw error;
++                }
++            }
++        }
++
++        const extractFilenameAndDir = (path) => {
++            const parts = path.split('/');
++            const filename = parts.pop();
++            const dir = parts.join('/');
++            return {
++                filename: filename,
++                dir: dir
++            };
++        }
++        const preloadFile = (file) => {
++            makeDirs(instance.FS, file.destination);
++            const source = file.source.replace('$QTDIR', config.qt.qtdir);
++            const filenameAndDir = extractFilenameAndDir(file.destination);
++            instance.FS.createPreloadedFile(filenameAndDir.dir, filenameAndDir.filename, source, true, true);
++        }
++        const isFsExported = typeof instance.FS === 'object';
++        if (!isFsExported)
++            throw new Error('FS must be exported if preload is used');
++        filesToPreload.forEach(preloadFile);
++    }
++
++    if (!config.preRun)
++        config.preRun = [];
++    config.preRun.push(qtPreRun);
++
++    const originalOnRuntimeInitialized = config.onRuntimeInitialized;
++    config.onRuntimeInitialized = () => {
++        originalOnRuntimeInitialized?.();
++        config.qt.onLoaded?.();
++    }
++
++    const originalLocateFile = config.locateFile;
++    config.locateFile = filename => {
++        const originalLocatedFilename = originalLocateFile ? originalLocateFile(filename) : filename;
++        if (originalLocatedFilename.startsWith('libQt6'))
++            return `${config.qt.qtdir}/lib/${originalLocatedFilename}`;
++        return originalLocatedFilename;
++    }
++
++    let onExitCalled = false;
++    const originalOnExit = config.onExit;
++    config.onExit = code => {
++        originalOnExit?.();
++
++        if (!onExitCalled) {
++            onExitCalled = true;
++            config.qt.onExit?.({
++                code,
++                crashed: false
++            });
++        }
++    }
++
++    const originalOnAbort = config.onAbort;
++    config.onAbort = text =>
++    {
++        originalOnAbort?.();
++        
++        if (!onExitCalled) {
++            onExitCalled = true;
++            config.qt.onExit?.({
++                text,
++                crashed: true
++            });
++        }
++    };
++
++    // Call app/emscripten module entry function. It may either come from the emscripten
++    // runtime script or be customized as needed.
++    let instance;
++    try {
++        instance = await Promise.race(
++            [circuitBreaker, config.qt.entryFunction(config)]);
++
++        // Call main after creating the instance. We've opted into manually
++        // calling main() by setting noInitialRun in the config. Thie Works around
++        // issue where Emscripten suppresses all exceptions thrown during main.
++        if (!originalNoInitialRun)
++            instance.callMain(originalArguments);
++    } catch (e) {
++        // If this is the exception thrown by app.exec() then that is a normal
++        // case and we suppress it.
++        if (e == "unwind") // not much to go on
++            return;
++
++        if (!onExitCalled) {
++            onExitCalled = true;
++            config.qt.onExit?.({
++                text: e.message,
++                crashed: true
++            });
++        }
++        throw e;
++    }
++
++    return instance;
++}
++
++export default qtLoad;
+\ No newline at end of file
+diff --git a/src/webbridge/install.js b/src/webbridge/install.js
+new file mode 100644
+index 0000000000..1147f6fd91
+--- /dev/null
++++ b/src/webbridge/install.js
+@@ -0,0 +1,39 @@
++const fs = require('fs');
++
++console.log("install js api step")
++
++var args = process.argv.slice(2);
++console.log("args:", args)
++console.log("__dirname:", __dirname);
++
++const HERE=__dirname
++const OUTPUT_DIR = args.length > 0 ? args[0] : "./out"
++
++function copyFile(src, dst) {
++    try {
++      fs.copyFileSync(src, dst);
++      console.info("success: coped " + src + " => " + dst)
++    } catch (err) {
++      console.error("error: failed coped " + src + " => " + dst)
++    }
++}
++
++// Remove Unnecessary Qt files
++fs.rmSync(OUTPUT_DIR+"/MuseScoreStudio.html", {force: true})
++fs.rmSync(OUTPUT_DIR+"/qtloader.js", {force: true})
++fs.rmSync(OUTPUT_DIR+"/qtlogo.svg", {force: true})
++
++// Copy api 
++fs.mkdirSync(OUTPUT_DIR+"/distr", { recursive: true });
++copyFile(HERE+"/distr/muapi.js", OUTPUT_DIR+"/distr/muapi.js");
++copyFile(HERE+"/distr/muimpl.js", OUTPUT_DIR+"/distr/muimpl.js");
++copyFile(HERE+"/distr/qtloader.js", OUTPUT_DIR+"/distr/qtloader.js");
++
++// Copy viewer
++copyFile(HERE+"/viewer/viewer.html", OUTPUT_DIR+"/viewer.html");
++copyFile(HERE+"/viewer/index.html", OUTPUT_DIR+"/index.html");
++copyFile(HERE+"/viewer/index.html", OUTPUT_DIR+"/MuseScoreStudio.html"); 
++
++// Copy tools
++copyFile(HERE+"/viewer/run_server.sh", OUTPUT_DIR+"/run_server.sh");
++
+diff --git a/src/webbridge/internal/webinteractive.cpp b/src/webbridge/internal/webinteractive.cpp
+new file mode 100644
+index 0000000000..db52651e9f
+--- /dev/null
++++ b/src/webbridge/internal/webinteractive.cpp
+@@ -0,0 +1,165 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#include "webinteractive.h"
++
++#include "webbridge/webapi.h"
++#include "log.h"
++
++using namespace muse;
++using namespace mu::webbridge;
++
++WebInteractive::WebInteractive(std::shared_ptr<IInteractive> origin)
++    : m_origin(std::move(origin))
++{
++}
++
++static IInteractive::Result nonBlockingDefaultResult(const char* kind, const std::string& title, const std::string& text, int defBtn)
++{
++    LOGW() << "[WebInteractive:" << kind << "] " << title << " - " << text;
++    if (defBtn != int(IInteractive::Button::NoButton)) {
++        return IInteractive::Result(defBtn);
++    }
++    return IInteractive::Result(int(IInteractive::Button::Ok));
++}
++
++IInteractive::Result WebInteractive::question(const std::string& contentTitle, const std::string& text,
++                                              const Buttons&, const Button& def, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("question", contentTitle, text, int(def));
++}
++
++IInteractive::Result WebInteractive::question(const std::string& contentTitle, const Text& text,
++                                              const ButtonDatas&, int defBtn, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("question", contentTitle, text.text, defBtn);
++}
++
++IInteractive::ButtonData WebInteractive::buttonData(Button b) const
++{
++    return m_origin->buttonData(b);
++}
++
++IInteractive::Result WebInteractive::info(const std::string& contentTitle, const std::string& text,
++                                          const Buttons&, int defBtn, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("info", contentTitle, text, defBtn);
++}
++
++IInteractive::Result WebInteractive::info(const std::string& contentTitle, const Text& text,
++                                          const ButtonDatas&, int defBtn, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("info", contentTitle, text.text, defBtn);
++}
++
++IInteractive::Result WebInteractive::warning(const std::string& contentTitle, const std::string& text,
++                                             const Buttons&, const Button& def, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("warning", contentTitle, text, int(def));
++}
++
++IInteractive::Result WebInteractive::warning(const std::string& contentTitle, const Text& text,
++                                             const ButtonDatas&, int defBtn, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("warning", contentTitle, text.text, defBtn);
++}
++
++IInteractive::Result WebInteractive::warning(const std::string& contentTitle, const Text& text,
++                                             const std::string&, const ButtonDatas&, int defBtn,
++                                             const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("warning", contentTitle, text.text, defBtn);
++}
++
++IInteractive::Result WebInteractive::error(const std::string& contentTitle, const std::string& text,
++                                           const Buttons&, const Button& def, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("error", contentTitle, text, int(def));
++}
++
++IInteractive::Result WebInteractive::error(const std::string& contentTitle, const Text& text,
++                                           const ButtonDatas&, int defBtn, const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("error", contentTitle, text.text, defBtn);
++}
++
++IInteractive::Result WebInteractive::error(const std::string& contentTitle, const Text& text,
++                                           const std::string&, const ButtonDatas&, int defBtn,
++                                           const Options&, const std::string&) const
++{
++    return nonBlockingDefaultResult("error", contentTitle, text.text, defBtn);
++}
++
++Ret WebInteractive::showProgress(const std::string&, Progress*) const
++{
++    return make_ok();
++}
++
++io::path_t WebInteractive::selectOpeningFile(const QString&, const io::path_t&, const std::vector<std::string>&)
++{
++#ifdef Q_OS_WASM
++    WebApi::instance()->openFileDialog();
++#endif
++    return io::path_t();
++}
++
++io::path_t WebInteractive::selectSavingFile(const QString&, const io::path_t& path,
++                                            const std::vector<std::string>&, bool)
++{
++    return path.empty() ? io::path_t("/mu/temp/current.mscz") : path;
++}
++
++io::path_t WebInteractive::selectDirectory(const QString&, const io::path_t&)
++{
++    return io::path_t();
++}
++
++io::paths_t WebInteractive::selectMultipleDirectories(const QString&, const io::path_t&, const io::paths_t& selected)
++{
++    return selected;
++}
++
++QColor WebInteractive::selectColor(const QColor& color, const QString&)
++{
++    return color;
++}
++
++bool WebInteractive::isSelectColorOpened() const
++{
++    return false;
++}
++
++RetVal<Val> WebInteractive::open(const std::string& uri) const
++{
++    return open(UriQuery(uri));
++}
++
++RetVal<Val> WebInteractive::open(const Uri& uri) const
++{
++    return open(UriQuery(uri));
++}
++
++RetVal<Val> WebInteractive::open(const UriQuery& uri) const
++{
++    // Never spin a nested modal QEventLoop on single-threaded Wasm (no Asyncify)
++    UriQuery q = uri;
++    q.addParam("sync", Val(false));
++    return m_origin->open(q);
++}
++
++RetVal<bool> WebInteractive::isOpened(const std::string& uri) const { return m_origin->isOpened(uri); }
++RetVal<bool> WebInteractive::isOpened(const Uri& uri) const { return m_origin->isOpened(uri); }
++RetVal<bool> WebInteractive::isOpened(const UriQuery& uri) const { return m_origin->isOpened(uri); }
++async::Channel<Uri> WebInteractive::opened() const { return m_origin->opened(); }
++void WebInteractive::raise(const UriQuery& uri) { m_origin->raise(uri); }
++void WebInteractive::close(const std::string& uri) { m_origin->close(uri); }
++void WebInteractive::close(const Uri& uri) { m_origin->close(uri); }
++void WebInteractive::close(const UriQuery& uri) { m_origin->close(uri); }
++void WebInteractive::closeAllDialogs() { m_origin->closeAllDialogs(); }
++ValCh<Uri> WebInteractive::currentUri() const { return m_origin->currentUri(); }
++RetVal<bool> WebInteractive::isCurrentUriDialog() const { return m_origin->isCurrentUriDialog(); }
++std::vector<Uri> WebInteractive::stack() const { return m_origin->stack(); }
++Ret WebInteractive::openUrl(const std::string& url) const { return m_origin->openUrl(url); }
++Ret WebInteractive::openUrl(const QUrl& url) const { return m_origin->openUrl(url); }
++Ret WebInteractive::isAppExists(const std::string& appIdentifier) const { return m_origin->isAppExists(appIdentifier); }
++Ret WebInteractive::canOpenApp(const Uri& uri) const { return m_origin->canOpenApp(uri); }
++async::Promise<Ret> WebInteractive::openApp(const Uri& uri) const { return m_origin->openApp(uri); }
++Ret WebInteractive::revealInFileBrowser(const io::path_t& filePath) const { return m_origin->revealInFileBrowser(filePath); }
+diff --git a/src/webbridge/internal/webinteractive.h b/src/webbridge/internal/webinteractive.h
+new file mode 100644
+index 0000000000..863e6f61c3
+--- /dev/null
++++ b/src/webbridge/internal/webinteractive.h
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#pragma once
++
++#include <memory>
++#include "global/iinteractive.h"
++
++namespace mu::webbridge {
++class WebInteractive : public muse::IInteractive
++{
++public:
++    explicit WebInteractive(std::shared_ptr<muse::IInteractive> origin);
++
++    Result question(const std::string& contentTitle, const std::string& text, const Buttons& buttons,
++                    const Button& def = Button::NoButton, const Options& options = {},
++                    const std::string& dialogTitle = "") const override;
++    Result question(const std::string& contentTitle, const Text& text, const ButtonDatas& buttons,
++                    int defBtn = int(Button::NoButton), const Options& options = {},
++                    const std::string& dialogTitle = "") const override;
++
++    ButtonData buttonData(Button b) const override;
++
++    Result info(const std::string& contentTitle, const std::string& text, const Buttons& buttons = {},
++                int defBtn = int(Button::NoButton), const Options& options = {},
++                const std::string& dialogTitle = "") const override;
++    Result info(const std::string& contentTitle, const Text& text, const ButtonDatas& buttons = {},
++                int defBtn = int(Button::NoButton), const Options& options = {},
++                const std::string& dialogTitle = "") const override;
++
++    Result warning(const std::string& contentTitle, const std::string& text, const Buttons& buttons = {},
++                   const Button& def = Button::NoButton, const Options& options = { WithIcon },
++                   const std::string& dialogTitle = "") const override;
++    Result warning(const std::string& contentTitle, const Text& text, const ButtonDatas& buttons = {},
++                   int defBtn = int(Button::NoButton), const Options& options = { WithIcon },
++                   const std::string& dialogTitle = "") const override;
++    Result warning(const std::string& contentTitle, const Text& text, const std::string& detailedText,
++                   const ButtonDatas& buttons = {}, int defBtn = int(Button::NoButton),
++                   const Options& options = { WithIcon }, const std::string& dialogTitle = "") const override;
++
++    Result error(const std::string& contentTitle, const std::string& text, const Buttons& buttons = {},
++                 const Button& def = Button::NoButton, const Options& options = { WithIcon },
++                 const std::string& dialogTitle = "") const override;
++    Result error(const std::string& contentTitle, const Text& text, const ButtonDatas& buttons = {},
++                 int defBtn = int(Button::NoButton), const Options& options = { WithIcon },
++                 const std::string& dialogTitle = "") const override;
++    Result error(const std::string& contentTitle, const Text& text, const std::string& detailedText,
++                 const ButtonDatas& buttons = {}, int defBtn = int(Button::NoButton),
++                 const Options& options = { WithIcon }, const std::string& dialogTitle = "") const override;
++
++    muse::Ret showProgress(const std::string& title, muse::Progress* progress) const override;
++
++    muse::io::path_t selectOpeningFile(const QString& title, const muse::io::path_t& dir,
++                                       const std::vector<std::string>& filter) override;
++    muse::io::path_t selectSavingFile(const QString& title, const muse::io::path_t& path,
++                                      const std::vector<std::string>& filter, bool confirmOverwrite = true) override;
++
++    muse::io::path_t selectDirectory(const QString& title, const muse::io::path_t& dir) override;
++    muse::io::paths_t selectMultipleDirectories(const QString& title, const muse::io::path_t& dir,
++                                                const muse::io::paths_t& selectedDirectories) override;
++
++    QColor selectColor(const QColor& color = Qt::white, const QString& title = "") override;
++    bool isSelectColorOpened() const override;
++
++    muse::RetVal<muse::Val> open(const std::string& uri) const override;
++    muse::RetVal<muse::Val> open(const muse::Uri& uri) const override;
++    muse::RetVal<muse::Val> open(const muse::UriQuery& uri) const override;
++    muse::RetVal<bool> isOpened(const std::string& uri) const override;
++    muse::RetVal<bool> isOpened(const muse::Uri& uri) const override;
++    muse::RetVal<bool> isOpened(const muse::UriQuery& uri) const override;
++    muse::async::Channel<muse::Uri> opened() const override;
++
++    void raise(const muse::UriQuery& uri) override;
++
++    void close(const std::string& uri) override;
++    void close(const muse::Uri& uri) override;
++    void close(const muse::UriQuery& uri) override;
++    void closeAllDialogs() override;
++
++    muse::ValCh<muse::Uri> currentUri() const override;
++    muse::RetVal<bool> isCurrentUriDialog() const override;
++    std::vector<muse::Uri> stack() const override;
++
++    muse::Ret openUrl(const std::string& url) const override;
++    muse::Ret openUrl(const QUrl& url) const override;
++
++    muse::Ret isAppExists(const std::string& appIdentifier) const override;
++    muse::Ret canOpenApp(const muse::Uri& uri) const override;
++    muse::async::Promise<muse::Ret> openApp(const muse::Uri& uri) const override;
++
++    muse::Ret revealInFileBrowser(const muse::io::path_t& filePath) const override;
++
++private:
++    std::shared_ptr<muse::IInteractive> m_origin;
++};
++}
+diff --git a/src/webbridge/viewer/index.html b/src/webbridge/viewer/index.html
+new file mode 100644
+index 0000000000..f28c33218a
+--- /dev/null
++++ b/src/webbridge/viewer/index.html
+@@ -0,0 +1,5 @@
++<html>
++<head>
++<meta http-equiv="refresh" content="0;url=viewer.html" />
++</head>
++</html>
+diff --git a/src/webbridge/viewer/run_server.sh b/src/webbridge/viewer/run_server.sh
+new file mode 100755
+index 0000000000..a5910e9543
+--- /dev/null
++++ b/src/webbridge/viewer/run_server.sh
+@@ -0,0 +1 @@
++http-server --cors -c-1 -p 8081 -H '{"Cross-Origin-Embedder-Policy":"require-corp", "Cross-Origin-Opener-Policy":"same-origin"}' ./ 
+diff --git a/src/webbridge/viewer/viewer.html b/src/webbridge/viewer/viewer.html
+new file mode 100644
+index 0000000000..62516fe732
+--- /dev/null
++++ b/src/webbridge/viewer/viewer.html
+@@ -0,0 +1,101 @@
++<!doctype html>
++<html lang="en-us">
++  <head>
++    <meta charset="utf-8">
++    <meta name="viewport" content="width=device-width, height=device-height, user-scalable=0"/>
++    <title>MuseScore Studio 4.5.2</title>
++    <style>
++      html, body { padding: 0; margin: 0; overflow: hidden; height: 100%; background: #1e1e1e; color: #eee; font-family: system-ui, sans-serif; }
++      #spinner { display: flex; justify-content: center; align-items: center; height: 100vh; }
++      #screen { width: 100%; height: 100%; }
++    </style>
++  </head>
++  <body>
++    <figure id="spinner">
++      <div style="text-align:center; line-height:150%">
++        <strong>MuseScore Studio 4.5.2</strong>
++        <div id="status">Loading…</div>
++        <noscript>JavaScript is disabled. Please enable JavaScript to use this application.</noscript>
++      </div>
++    </figure>
++    <div id="screen"></div>
++
++    <script type="module">
++      import createMuApi from "./distr/muapi.js";
++
++      const spinner = document.querySelector('#spinner');
++      const screen = document.querySelector('#screen');
++      const status = document.querySelector('#status');
++      const params = new URLSearchParams(window.location.search);
++      const cfg = window.MS45_CONFIG || {};
++
++      const showUi = (ui) => {
++        [spinner, screen].forEach(el => { el.style.display = 'none'; });
++        ui.style.display = 'block';
++      };
++
++      try {
++        showUi(spinner);
++        status.textContent = 'Loading MuseScore Studio 4.5.2…';
++
++        window.muapi = await createMuApi({
++          screen,
++          onLoaded: async () => {
++            showUi(screen);
++            const scoreUrl = cfg.scoreUrl || params.get('score');
++            if (scoreUrl) {
++              try {
++                const resp = await fetch(scoreUrl);
++                if (resp.ok) {
++                  const buf = await resp.arrayBuffer();
++                  window.muapi.loadScoreData(new Uint8Array(buf));
++                }
++              } catch (e) {
++                console.error('Failed to fetch initial scoreUrl:', e);
++              }
++            }
++            if (window.parent && window.parent !== window) {
++              window.parent.postMessage({ type: 'ms45:ready', version: '4.5.2' }, '*');
++            }
++          },
++          onExit: (exitData) => {
++            status.textContent = 'Application exit'
++              + (exitData.code !== undefined ? ` (${exitData.code})` : '')
++              + (exitData.text ? `: ${exitData.text}` : '');
++            showUi(spinner);
++          },
++          onProjectSaved: (data) => {
++            window.lastSavedMscz = data;
++            if (typeof cfg.onProjectSaved === 'function') {
++              cfg.onProjectSaved(data);
++            }
++            if (window.parent && window.parent !== window) {
++              const copy = data.slice().buffer;
++              window.parent.postMessage({ type: 'ms45:saved', data: copy }, '*', [copy]);
++            }
++          },
++        });
++
++        window.addEventListener('message', async (ev) => {
++          const msg = ev.data;
++          if (!msg || typeof msg !== 'object') return;
++          if (msg.type === 'ms45:load' && msg.data) {
++            window.muapi.loadScoreData(new Uint8Array(msg.data));
++          } else if (msg.type === 'ms45:save') {
++            try {
++              const bytes = await window.muapi.saveScoreData();
++              const copy = bytes.slice().buffer;
++              ev.source?.postMessage({ type: 'ms45:saved', requestId: msg.requestId, data: copy }, '*', [copy]);
++            } catch (err) {
++              ev.source?.postMessage({ type: 'ms45:error', requestId: msg.requestId, error: String(err) }, '*');
++            }
++          }
++        });
++      } catch (e) {
++        console.error(e);
++        status.textContent = 'Failed to load: ' + String(e);
++      }
++    </script>
++    <script src="MuseScoreStudio.js"></script>
++  </body>
++</html>
+diff --git a/src/webbridge/webapi.cpp b/src/webbridge/webapi.cpp
+new file mode 100644
+index 0000000000..3e23e040aa
+--- /dev/null
++++ b/src/webbridge/webapi.cpp
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#include "webapi.h"
++
++#ifdef Q_OS_WASM
++#include <emscripten/bind.h>
++#include <emscripten/val.h>
++#endif
++
++#include <QDir>
++#include <QUrl>
++
++#include "global/io/file.h"
++#include "log.h"
++
++using namespace muse;
++using namespace mu::webbridge;
++
++#ifdef Q_OS_WASM
++static void callJsWithBytes(const char* fnname, const uint8_t* data, size_t size)
++{
++    emscripten::val jsArray = emscripten::val::global("Uint8Array").new_(
++        emscripten::typed_memory_view(size, data)
++    );
++    emscripten::val::module_property(fnname)(jsArray);
++}
++
++static void onJsFileSelected(const std::string& fileName, const emscripten::val& uint8Array)
++{
++    if (fileName.empty()) {
++        return;
++    }
++    const size_t length = uint8Array["length"].as<size_t>();
++    ByteArray data(length);
++    emscripten::val memoryView = emscripten::val(emscripten::typed_memory_view(length, data.data()));
++    memoryView.call<void>("set", uint8Array);
++
++    QDir().mkpath("/mu/temp");
++    std::string safeName = fileName;
++    for (char& c : safeName) {
++        if (c == '/' || c == '\\') c = '_';
++    }
++    io::path_t tempFilePath = "/mu/temp/" + safeName;
++    io::File::remove(tempFilePath);
++    io::File::writeFile(tempFilePath, data);
++
++    WebApi::instance()->load(data.constData(), static_cast<unsigned int>(data.size()));
++}
++
++EMSCRIPTEN_BINDINGS(webbridge_file_open)
++{
++    emscripten::function("onFileSelected", &onJsFileSelected);
++}
++#else
++static void callJsWithBytes(const char*, const uint8_t*, size_t)
++{
++    NOT_SUPPORTED;
++}
++#endif
++
++WebApi* WebApi::instance()
++{
++    static WebApi a;
++    return &a;
++}
++
++void WebApi::init()
++{
++    QDir().mkpath("/mu/temp");
++
++    auto onProjectChanged = [this]() {
++        if (m_currentProject) {
++            m_currentProject->saveComplited().resetOnReceive(this);
++        }
++
++        m_currentProject = globalContext()->currentProject();
++
++        if (m_currentProject) {
++            m_currentProject->saveComplited().onReceive(this, [this](const muse::io::path_t& path, project::SaveMode mode) {
++                onProjectSaved(path, mode);
++            });
++        }
++    };
++
++    globalContext()->currentProjectChanged().onNotify(this, onProjectChanged);
++    onProjectChanged();
++}
++
++void WebApi::deinit()
++{
++    if (m_currentProject) {
++        m_currentProject->saveComplited().resetOnReceive(this);
++        m_currentProject = nullptr;
++    }
++}
++
++void WebApi::load(const void* source, unsigned int len)
++{
++    LOGI() << "WebApi::load len=" << len;
++    QDir().mkpath("/mu/temp");
++    ByteArray data = ByteArray::fromRawData(reinterpret_cast<const char*>(source), len);
++    io::path_t tempFilePath = "/mu/temp/current.mscz";
++
++    io::File::remove(tempFilePath);
++    io::File::writeFile(tempFilePath, data);
++
++    dispatcher()->dispatch("file-open", actions::ActionData::make_arg1(QUrl::fromLocalFile(tempFilePath.toQString())));
++}
++
++void WebApi::save()
++{
++    project::INotationProjectPtr project = m_currentProject;
++    bool isSubscribed = (project != nullptr);
++    if (!project) {
++        project = globalContext()->currentProject();
++    }
++    if (!project) {
++        LOGW() << "WebApi::save: no current project";
++        return;
++    }
++
++    QDir().mkpath("/mu/temp");
++    io::path_t exportPath = "/mu/temp/export.mscz";
++    io::File::remove(exportPath);
++
++    Ret ret = project->save(exportPath, project::SaveMode::SaveCopy);
++    if (!ret) {
++        LOGE() << "WebApi::save failed: " << ret.toString();
++        return;
++    }
++
++    if (!isSubscribed) {
++        onProjectSaved(exportPath, project::SaveMode::SaveCopy);
++    }
++}
++
++void WebApi::openFileDialog()
++{
++#ifdef Q_OS_WASM
++    emscripten::val::module_property("openFileDialog")(emscripten::val::module_property("onFileSelected"));
++#endif
++}
++
++void WebApi::onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode)
++{
++    IF_ASSERT_FAILED(io::File::exists(path)) {
++        LOGE() << "file does not exist, path: " << path;
++        return;
++    }
++
++    ByteArray data;
++    Ret ret = io::File::readFile(path, data);
++    if (!ret) {
++        LOGE() << "failed read file, path: " << path;
++        return;
++    }
++
++    callJsWithBytes("onProjectSaved", data.constData(), data.size());
++}
+diff --git a/src/webbridge/webapi.h b/src/webbridge/webapi.h
+new file mode 100644
+index 0000000000..a3d4fac26f
+--- /dev/null
++++ b/src/webbridge/webapi.h
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#pragma once
++
++#include "global/async/asyncable.h"
++#include "global/modularity/ioc.h"
++#include "global/iinteractive.h"
++#include "actions/iactionsdispatcher.h"
++#include "context/iglobalcontext.h"
++
++namespace mu::webbridge {
++class WebApi : public muse::async::Asyncable
++{
++    inline static muse::GlobalInject<muse::IInteractive> interactive;
++    inline static muse::GlobalInject<muse::actions::IActionsDispatcher> dispatcher;
++    inline static muse::GlobalInject<mu::context::IGlobalContext> globalContext;
++
++public:
++    WebApi() = default;
++
++    static WebApi* instance();
++
++    void init();
++    void deinit();
++
++    void load(const void* source, unsigned int len);
++    void save();
++    void openFileDialog();
++
++private:
++    void onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode mode);
++
++    project::INotationProjectPtr m_currentProject;
++};
++}
+diff --git a/src/webbridge/webbridgemodule.cpp b/src/webbridge/webbridgemodule.cpp
+new file mode 100644
+index 0000000000..1118ba7f5b
+--- /dev/null
++++ b/src/webbridge/webbridgemodule.cpp
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: GPL-3.0-only
++#include "webbridgemodule.h"
++
++#include "internal/webinteractive.h"
++#include "webapi.h"
++#include "log.h"
++
++using namespace mu::webbridge;
++
++std::string WebBridgeModule::moduleName() const
++{
++    return "webbridge";
++}
++
++void WebBridgeModule::registerExports()
++{
++    auto originInteractive = ioc()->resolve<muse::IInteractive>(moduleName());
++    if (originInteractive) {
++        ioc()->unregister<muse::IInteractive>(moduleName());
++        ioc()->registerExport<muse::IInteractive>(moduleName(), new WebInteractive(originInteractive));
++    }
++}
++
++void WebBridgeModule::onInit(const muse::IApplication::RunMode&)
++{
++    WebApi::instance()->init();
++}
++
++void WebBridgeModule::onDeinit()
++{
++    WebApi::instance()->deinit();
++}
+diff --git a/src/webbridge/webbridgemodule.h b/src/webbridge/webbridgemodule.h
+new file mode 100644
+index 0000000000..58d6c10e5f
+--- /dev/null
++++ b/src/webbridge/webbridgemodule.h
+@@ -0,0 +1,36 @@
++/*
++ * SPDX-License-Identifier: GPL-3.0-only
++ * MuseScore-Studio-CLA-applies
++ *
++ * MuseScore Studio
++ * Music Composition & Notation
++ *
++ * Copyright (C) 2025 MuseScore Limited
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 3 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
++ */
++#pragma once
++
++#include "modularity/imodulesetup.h"
++
++namespace mu::webbridge {
++class WebBridgeModule : public muse::modularity::IModuleSetup
++{
++public:
++
++    std::string moduleName() const override;
++    void registerExports() override;
++    void onInit(const muse::IApplication::RunMode& mode) override;
++    void onDeinit() override;
++};
++}

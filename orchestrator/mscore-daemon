@@ -1,0 +1,1706 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: MIT
+//=============================================================================
+//  MuseScore Multi-Version Wasm Render Orchestrator (mscore-daemon)
+//
+//  A single MIT-licensed, zero-dependency HTTP/1.1 + Unix-socket coordinator
+//  that manages OS-process-isolated WebAssembly render workers for multiple
+//  MuseScore versions (e.g. 3.6.2 GPL-2.0-only, 4.5.2 GPL-3.0-only, 4.7.8
+//  GPL-3.0-only) under one shared concurrency/RAM budget:
+//
+//    - Strict OS-process boundary: the coordinator never loads or links any
+//      MuseScore Wasm/JS module. Each child worker process loads exactly one
+//      engine in pure-MEMFS (zero NODEFS host mounts) and speaks a generic
+//      binary length-prefixed frame protocol over fd-3 / fd-4 pipes.
+//    - Global worker cap (`--workers N`) with scale-to-zero idle eviction
+//      (`--min-workers 0 --idle-timeout-s 60`) AND cross-version LRU eviction
+//      when a request arrives for a different engine at global capacity.
+//    - Routing via `?engine=<id>`, `/render/<id>`, `X-Render-Engine: <id>`,
+//      or `engine=auto` (sniffs `<museScore version="...">` inside `.mscz`).
+//=============================================================================
+'use strict';
+
+if (typeof globalThis.navigator === 'undefined') {
+  globalThis.navigator = { languages: ['en-US'], language: 'en-US' };
+} else if (!globalThis.navigator.languages) {
+  Object.defineProperty(globalThis.navigator, 'languages', { value: ['en-US'], configurable: true });
+}
+
+const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { spawn } = require('node:child_process');
+
+const DEFAULT_MS3_FONTS = [
+  'fonts/FreeSans.ttf',
+  'fonts/FreeSerif.ttf',
+  'fonts/FreeSerifBold.ttf',
+  'fonts/FreeSerifItalic.ttf',
+  'fonts/FreeSerifBoldItalic.ttf',
+  'fonts/mscore/mscore.ttf',
+];
+
+// ===========================================================================
+// Minimal Binary Frame Codec over Pipe Streams
+// Frame layout: [uint32BE jsonByteLen][uint32BE payloadByteLen][json][payload]
+// ===========================================================================
+function writeFrame(writable, headerObj, payloadBuf = null) {
+  const hdrBuf = Buffer.from(JSON.stringify(headerObj), 'utf8');
+  const payBuf = payloadBuf
+    ? (Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(payloadBuf.buffer, payloadBuf.byteOffset, payloadBuf.byteLength))
+    : Buffer.alloc(0);
+  const prefix = Buffer.allocUnsafe(8);
+  prefix.writeUInt32BE(hdrBuf.byteLength, 0);
+  prefix.writeUInt32BE(payBuf.byteLength, 4);
+  writable.write(prefix);
+  writable.write(hdrBuf);
+  if (payBuf.byteLength > 0) {
+    writable.write(payBuf);
+  }
+}
+
+function attachFrameReader(readable, onFrame) {
+  let chunks = [];
+  let buffered = 0;
+
+  function consume(n) {
+    if (n === 0) return Buffer.alloc(0);
+    if (chunks[0].byteLength === n) {
+      buffered -= n;
+      return chunks.shift();
+    }
+    if (chunks[0].byteLength > n) {
+      const out = chunks[0].subarray(0, n);
+      chunks[0] = chunks[0].subarray(n);
+      buffered -= n;
+      return out;
+    }
+    const out = Buffer.allocUnsafe(n);
+    let copied = 0;
+    while (copied < n) {
+      const head = chunks[0];
+      const take = Math.min(head.byteLength, n - copied);
+      head.copy(out, copied, 0, take);
+      if (take === head.byteLength) chunks.shift();
+      else chunks[0] = head.subarray(take);
+      copied += take;
+      buffered -= take;
+    }
+    return out;
+  }
+
+  function peekHeader() {
+    if (chunks[0].byteLength >= 8) return chunks[0];
+    const tmp = Buffer.allocUnsafe(8);
+    let pos = 0;
+    for (const c of chunks) {
+      const take = Math.min(c.byteLength, 8 - pos);
+      c.copy(tmp, pos, 0, take);
+      pos += take;
+      if (pos === 8) break;
+    }
+    return tmp;
+  }
+
+  readable.on('data', (chunk) => {
+    chunks.push(chunk);
+    buffered += chunk.byteLength;
+
+    while (buffered >= 8) {
+      const hdr8 = peekHeader();
+      const jsonLen = hdr8.readUInt32BE(0);
+      const payLen = hdr8.readUInt32BE(4);
+      const frameTotal = 8 + jsonLen + payLen;
+      if (buffered < frameTotal) break;
+      consume(8);
+      const jsonBuf = consume(jsonLen);
+      const payBuf = consume(payLen);
+      let parsed;
+      try {
+        parsed = JSON.parse(jsonBuf.toString('utf8'));
+      } catch (err) {
+        readable.destroy(err);
+        return;
+      }
+      onFrame(parsed, payBuf);
+    }
+  });
+}
+
+// ===========================================================================
+// Minimal POSIX.1-2001 PAX / ustar Tar Builder (Zero external dependencies)
+// ===========================================================================
+function formatPaxRecord(key, value) {
+  const body = ` ${key}=${value}\n`;
+  const bodyBytes = Buffer.byteLength(body, 'utf8');
+  let digits = String(bodyBytes + 1).length;
+  let total = bodyBytes + digits;
+  if (String(total).length !== digits) {
+    digits = String(total).length;
+    total = bodyBytes + digits;
+  }
+  return Buffer.from(`${total}${body}`, 'utf8');
+}
+
+function writeTarHeader(hdr, nameAscii, sizeBytes, mtimeOctal, typeFlagByte) {
+  hdr.fill(0);
+  hdr.write(nameAscii.slice(0, 100), 0, 100, 'utf8');
+  hdr.write('0000644\0', 100, 8, 'ascii');
+  hdr.write('0000000\0', 108, 8, 'ascii');
+  hdr.write('0000000\0', 116, 8, 'ascii');
+  const sizeOctal = sizeBytes.toString(8).padStart(11, '0');
+  hdr.write(sizeOctal + '\0', 124, 12, 'ascii');
+  hdr.write(mtimeOctal + '\0', 136, 12, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr[156] = typeFlagByte;
+  hdr.write('ustar\0', 257, 6, 'ascii');
+  hdr.write('00', 263, 2, 'ascii');
+
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += hdr[i];
+  const chkOctal = sum.toString(8).padStart(6, '0');
+  hdr.write(chkOctal + '\0 ', 148, 8, 'ascii');
+}
+
+function needsPaxHeader(name) {
+  const byteLen = Buffer.byteLength(name, 'utf8');
+  if (byteLen > 100) return true;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return true;
+  }
+  return false;
+}
+
+function buildTarArchive(entries) {
+  let totalBytes = 1024;
+  const prepared = [];
+
+  for (let idx = 0; idx < entries.length; idx++) {
+    const entry = entries[idx];
+    let paxPayload = null;
+    if (needsPaxHeader(entry.name)) {
+      paxPayload = formatPaxRecord('path', entry.name);
+      totalBytes += 512 + ((paxPayload.byteLength + 511) & ~511);
+    }
+    totalBytes += 512 + ((entry.data.byteLength + 511) & ~511);
+    prepared.push({ entry, paxPayload, idx });
+  }
+
+  const out = new Uint8Array(totalBytes);
+  const buf = Buffer.from(out.buffer);
+  const mtimeOctal = Math.floor(Date.now() / 1000).toString(8).padStart(11, '0');
+  let offset = 0;
+
+  for (const { entry, paxPayload, idx } of prepared) {
+    let fallbackAsciiName = entry.name;
+    if (paxPayload) {
+      const ext = path.posix.extname(entry.name).replace(/[^\x20-\x7e]/g, '').slice(0, 16);
+      const asciiStem = entry.name
+        .slice(0, entry.name.length - ext.length)
+        .replace(/[^\x20-\x7e]/g, '_')
+        .slice(0, 72);
+      fallbackAsciiName = `${asciiStem || 'part'}_${idx}${ext}`;
+      const paxHdrName = `PaxHeaders.0/${fallbackAsciiName}`.slice(0, 99);
+      writeTarHeader(buf.subarray(offset, offset + 512), paxHdrName, paxPayload.byteLength, mtimeOctal, 0x78);
+      offset += 512;
+      out.set(paxPayload, offset);
+      offset += (paxPayload.byteLength + 511) & ~511;
+    }
+
+    writeTarHeader(buf.subarray(offset, offset + 512), fallbackAsciiName, entry.data.byteLength, mtimeOctal, 0x30);
+    offset += 512;
+    out.set(entry.data, offset);
+    offset += (entry.data.byteLength + 511) & ~511;
+  }
+
+  return out;
+}
+
+// ===========================================================================
+// CHILD WORKER PROCESS: Isolated Pure-MEMFS Single-Engine Wasm Worker
+// ===========================================================================
+if (process.argv[2] === '--worker-process') {
+  const spec = JSON.parse(process.argv[3]);
+  const distDir = spec.dir;
+  const bootT0 = process.hrtime.bigint();
+  const rxPipe = fs.createReadStream(null, { fd: 3 });
+  const txPipe = fs.createWriteStream(null, { fd: 4 });
+  let activeLogs = null;
+
+  rxPipe.on('end', () => process.exit(0));
+  rxPipe.on('error', () => process.exit(1));
+  txPipe.on('error', () => process.exit(1));
+
+  function ensureMemDir(FS, dirPath) {
+    const parts = dirPath.split('/').filter(Boolean);
+    let cur = '';
+    for (const part of parts) {
+      cur += '/' + part;
+      try { FS.mkdir(cur); } catch (_) {}
+    }
+  }
+
+  let wasmCompileMs = 0;
+  let Module = null;
+
+  function attachJobHandler(mod) {
+    Module = mod;
+    const runJobFn = Module[spec.runJobSymbol];
+    if (typeof runJobFn !== 'function') {
+      throw new Error(`Engine '${spec.id}' missing exported symbol '${spec.runJobSymbol}'`);
+    }
+
+    attachFrameReader(rxPipe, (msg, payloadBuf) => {
+      if (!msg || msg.type !== 'job') return;
+      const { jobId, options } = msg;
+      const t0 = process.hrtime.bigint();
+      const FS = Module.FS;
+      const memInPath = `/mem/in/job_${jobId}.mscz`;
+      const memOutDir = `/mem/out/job_${jobId}`;
+
+      activeLogs = [];
+      let reqPtr = 0;
+      let respPtr = 0;
+
+      try {
+        const inView = new Uint8Array(payloadBuf.buffer, payloadBuf.byteOffset, payloadBuf.byteLength);
+        FS.createDataFile('/mem/in', `job_${jobId}.mscz`, inView, true, true, true);
+        ensureMemDir(FS, memOutDir);
+
+        const reqPayload = JSON.stringify({
+          in: memInPath,
+          out_dir: memOutDir + '/',
+          formats: options.formats,
+          dpi: options.dpi,
+          grayscale: options.grayscale,
+          transparent: options.transparent,
+          trim: options.trim,
+          force: options.force,
+          scope: options.scope,
+        });
+
+        const reqLen = Module.lengthBytesUTF8(reqPayload) + 1;
+        reqPtr = Module._malloc(reqLen);
+        if (!reqPtr) {
+          throw new Error('Wasm _malloc failed while allocating job request buffer');
+        }
+        Module.stringToUTF8(reqPayload, reqPtr, reqLen);
+
+        respPtr = runJobFn(reqPtr);
+        if (!respPtr) {
+          throw new Error(`Wasm ${spec.runJobSymbol} returned null response pointer`);
+        }
+        const rawResp = Module.UTF8ToString(respPtr);
+        const meta = JSON.parse(rawResp);
+        const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+        const heapBytes = Module.HEAPU8 ? Module.HEAPU8.buffer.byteLength : 0;
+
+        if (!meta.ok) {
+          writeFrame(txPipe, {
+            type: 'result',
+            jobId,
+            ok: false,
+            status: meta.status || 422,
+            error: meta.error || 'Score conversion failed',
+            logs: activeLogs,
+            elapsedMs,
+            heapBytes,
+          });
+          return;
+        }
+
+        const names = FS.readdir(memOutDir)
+          .filter((n) => n !== '.' && n !== '..')
+          .sort();
+        const entries = [];
+        const files = [];
+        for (const name of names) {
+          const data = FS.readFile(`${memOutDir}/${name}`);
+          entries.push({ name, data });
+          files.push({ name, size: data.byteLength });
+        }
+        const tarBytes = buildTarArchive(entries);
+        writeFrame(
+          txPipe,
+          {
+            type: 'result',
+            jobId,
+            ok: true,
+            meta,
+            files,
+            elapsedMs,
+            heapBytes,
+          },
+          tarBytes
+        );
+      } catch (err) {
+        const isWasmTrap = err instanceof WebAssembly.RuntimeError;
+        writeFrame(txPipe, {
+          type: 'result',
+          jobId,
+          ok: false,
+          status: 500,
+          trap: isWasmTrap,
+          error: String(err && err.message ? err.message : err),
+          logs: activeLogs,
+          elapsedMs: Number(process.hrtime.bigint() - t0) / 1e6,
+          heapBytes: Module.HEAPU8 ? Module.HEAPU8.buffer.byteLength : 0,
+        });
+      } finally {
+        activeLogs = null;
+        if (reqPtr) { try { Module._free(reqPtr); } catch (_) {} }
+        if (respPtr) { try { Module._free(respPtr); } catch (_) {} }
+        try { FS.unlink(memInPath); } catch (_) {}
+        try {
+          for (const n of FS.readdir(memOutDir)) {
+            if (n !== '.' && n !== '..') {
+              try { FS.unlink(`${memOutDir}/${n}`); } catch (_) {}
+            }
+          }
+          FS.rmdir(memOutDir);
+        } catch (_) {}
+      }
+    });
+  }
+
+  function failInit(err) {
+    writeFrame(txPipe, { type: 'init_error', error: String(err && err.stack ? err.stack : err) });
+    txPipe.end(() => process.exit(1));
+  }
+
+  function notifyReady(mod) {
+    const bootMs = Number(process.hrtime.bigint() - bootT0) / 1e6;
+    writeFrame(txPipe, {
+      type: 'ready',
+      bootMs,
+      compileMs: wasmCompileMs,
+      heapBytes: mod.HEAPU8 ? mod.HEAPU8.buffer.byteLength : 0,
+    });
+  }
+
+  if (spec.adapter === 'ms3') {
+    // Non-modularized Emscripten build with preloaded .data package and unbundled fonts
+    let dataBuf = fs.readFileSync(path.join(distDir, spec.dataFile || 'mscore-cli.data'));
+    const homeDir = '/__ms3_home';
+    const modCfg = {
+      arguments: ['--daemon', '--no-midi', '--no-synthesizer', '--no-webview'],
+      locateFile: (p) => path.resolve(distDir, p),
+      getPreloadedPackage: () => {
+        const ab = dataBuf.buffer.slice(dataBuf.byteOffset, dataBuf.byteOffset + dataBuf.byteLength);
+        dataBuf = null;
+        return ab;
+      },
+      instantiateWasm: (imports, successCallback) => {
+        const tCompile = process.hrtime.bigint();
+        const wasmBytes = fs.readFileSync(path.join(distDir, spec.wasmFile || 'mscore-cli.wasm'));
+        WebAssembly.instantiate(wasmBytes, imports)
+          .then((res) => {
+            wasmCompileMs = Number(process.hrtime.bigint() - tCompile) / 1e6;
+            successCallback(res.instance, res.module);
+          })
+          .catch(failInit);
+        return {};
+      },
+      preRun: [
+        function setupMs3Memfs() {
+          const FS = modCfg.FS;
+          const ENV = modCfg.ENV;
+          ensureMemDir(FS, homeDir);
+          ensureMemDir(FS, '/mem/in');
+          ensureMemDir(FS, '/mem/out');
+
+          const fontMountPrefix = spec.fontsMountPrefix || '/usr/share/mscore-3.6/';
+          for (const relPath of (spec.fonts || [])) {
+            const raw = fs.readFileSync(path.join(distDir, relPath));
+            const ownedView = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+            const fullPath = fontMountPrefix + relPath;
+            const dir = path.posix.dirname(fullPath);
+            const base = path.posix.basename(fullPath);
+            ensureMemDir(FS, dir);
+            FS.createDataFile(dir, base, ownedView, true, false, true);
+          }
+
+          if (ENV) {
+            ENV.HOME = homeDir;
+            ENV.XDG_CONFIG_HOME = `${homeDir}/.config`;
+            ENV.XDG_DATA_HOME = `${homeDir}/.local/share`;
+            ENV.XDG_CACHE_HOME = `${homeDir}/.cache`;
+            ENV.PWD = homeDir;
+          }
+        },
+      ],
+      print: (text) => {
+        if (activeLogs && activeLogs.length < 64) activeLogs.push(String(text));
+      },
+      printErr: (text) => {
+        if (activeLogs && activeLogs.length < 64) activeLogs.push(String(text));
+      },
+      postRun: [
+        function onMs3Ready() {
+          try {
+            attachJobHandler(modCfg);
+            notifyReady(modCfg);
+          } catch (err) {
+            failInit(err);
+          }
+        },
+      ],
+    };
+
+    try {
+      const cliJsPath = path.join(distDir, spec.jsFile || 'mscore-cli.js');
+      const cliJsCode = fs.readFileSync(cliJsPath, 'utf8');
+      const runner = new Function('Module', 'require', '__dirname', '__filename', cliJsCode);
+      runner(modCfg, require, distDir, cliJsPath);
+    } catch (err) {
+      failInit(err);
+    }
+  } else {
+    // Modularized Qt 6 Emscripten build (4.5.2, 4.7.8, etc.)
+    const homeDir = `/__ms4_${spec.id.replace(/[^a-zA-Z0-9_]/g, '_')}_home`;
+    try {
+      const createFactory = require(path.join(distDir, spec.jsFile || 'mscore-cli.js'));
+      createFactory({
+        noInitialRun: true,
+        locateFile: (p) => path.resolve(distDir, p),
+        instantiateWasm: (imports, successCallback) => {
+          const tCompile = process.hrtime.bigint();
+          const wasmBytes = fs.readFileSync(path.join(distDir, spec.wasmFile || 'mscore-cli.wasm'));
+          WebAssembly.instantiate(wasmBytes, imports)
+            .then((res) => {
+              wasmCompileMs = Number(process.hrtime.bigint() - tCompile) / 1e6;
+              successCallback(res.instance, res.module);
+            })
+            .catch(failInit);
+          return {};
+        },
+        preRun: [
+          function setupMs4Memfs(m) {
+            const FS = m.FS;
+            const ENV = m.ENV;
+            ensureMemDir(FS, homeDir);
+            ensureMemDir(FS, '/mem/in');
+            ensureMemDir(FS, '/mem/out');
+            if (ENV) {
+              ENV.HOME = homeDir;
+              ENV.XDG_CONFIG_HOME = `${homeDir}/.config`;
+              ENV.XDG_DATA_HOME = `${homeDir}/.local/share`;
+              ENV.XDG_CACHE_HOME = `${homeDir}/.cache`;
+              ENV.QT_QPA_PLATFORM = 'headless';
+              ENV.PWD = homeDir;
+            }
+          },
+        ],
+        print: (text) => {
+          if (activeLogs && activeLogs.length < 64) activeLogs.push(String(text));
+        },
+        printErr: (text) => {
+          if (activeLogs && activeLogs.length < 64) activeLogs.push(String(text));
+        },
+      })
+        .then((m) => {
+          if (spec.initSymbol) {
+            const initFn = m[spec.initSymbol];
+            if (typeof initFn !== 'function') {
+              throw new Error(`Engine '${spec.id}' missing exported init symbol '${spec.initSymbol}'`);
+            }
+            const rc = initFn();
+            if (rc !== 0) {
+              throw new Error(`${spec.initSymbol} failed with code ${rc}`);
+            }
+          }
+          attachJobHandler(m);
+          notifyReady(m);
+        })
+        .catch(failInit);
+    } catch (err) {
+      failInit(err);
+    }
+  }
+
+  return;
+}
+
+// ===========================================================================
+// COORDINATOR PROCESS: Multi-Version Engine Registry, Auto-Detection & Pool
+// ===========================================================================
+function requireArgValue(argv, i, flag) {
+  if (i + 1 >= argv.length) throw new Error(`Missing value for ${flag}`);
+  return argv[i + 1];
+}
+
+function parseNonNegativeInt(raw, flag, minVal = 0) {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < minVal) {
+    throw new Error(`Invalid integer for ${flag}: '${raw}' (expected integer >= ${minVal})`);
+  }
+  return n;
+}
+
+function parsePositiveNumber(raw, flag, minVal = 1) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < minVal) {
+    throw new Error(`Invalid number for ${flag}: '${raw}' (expected >= ${minVal})`);
+  }
+  return n;
+}
+
+function inferEngineSpec(id, rawDir, overrides = {}) {
+  const dir = path.resolve(rawDir);
+  const jsFile = overrides.jsFile || 'mscore-cli.js';
+  const wasmFile = overrides.wasmFile || 'mscore-cli.wasm';
+  const dataFile = overrides.dataFile || 'mscore-cli.data';
+  const jsPath = path.join(dir, jsFile);
+  const wasmPath = path.join(dir, wasmFile);
+  const dataPath = path.join(dir, dataFile);
+
+  if (!fs.existsSync(jsPath)) throw new Error(`Engine '${id}': missing ${jsPath}`);
+  if (!fs.existsSync(wasmPath)) throw new Error(`Engine '${id}': missing ${wasmPath}`);
+  fs.accessSync(jsPath, fs.constants.R_OK);
+  fs.accessSync(wasmPath, fs.constants.R_OK);
+
+  let adapter = overrides.adapter || null;
+  let initSymbol = overrides.initSymbol || null;
+  let runJobSymbol = overrides.runJobSymbol || null;
+  let fonts = overrides.fonts || null;
+
+  if (!adapter) {
+    if (fs.existsSync(dataPath)) {
+      adapter = 'ms3';
+    } else {
+      adapter = 'ms4';
+    }
+  }
+
+  if (adapter === 'ms3') {
+    if (!fs.existsSync(dataPath)) throw new Error(`Engine '${id}' (ms3): missing ${dataPath}`);
+    fs.accessSync(dataPath, fs.constants.R_OK);
+    runJobSymbol = runJobSymbol || '_ms3_daemon_run_job';
+    fonts = fonts || DEFAULT_MS3_FONTS;
+    for (const rel of fonts) {
+      const fp = path.join(dir, rel);
+      if (!fs.existsSync(fp)) throw new Error(`Engine '${id}' (ms3): missing unbundled font ${fp}`);
+      fs.accessSync(fp, fs.constants.R_OK);
+    }
+  } else {
+    // Detect exported init/run symbols from the JS glue if not explicitly configured
+    if (!initSymbol || !runJobSymbol) {
+      const jsText = fs.readFileSync(jsPath, 'utf8');
+      const mInit = jsText.match(/_(ms4\d*_daemon_init)\b/);
+      const mRun = jsText.match(/_(ms4\d*_daemon_run_job)\b/);
+      if (!initSymbol && mInit) initSymbol = `_${mInit[1]}`;
+      if (!runJobSymbol && mRun) runJobSymbol = `_${mRun[1]}`;
+    }
+    if (!runJobSymbol) {
+      throw new Error(`Engine '${id}': could not infer runJobSymbol from ${jsPath}`);
+    }
+    fonts = fonts || [];
+  }
+
+  return {
+    id,
+    version: overrides.version || id,
+    dir,
+    adapter,
+    jsFile,
+    wasmFile,
+    dataFile: adapter === 'ms3' ? dataFile : null,
+    initSymbol,
+    runJobSymbol,
+    fonts,
+    fontsMountPrefix: overrides.fontsMountPrefix || (adapter === 'ms3' ? '/usr/share/mscore-3.6/' : null),
+  };
+}
+
+// Lightweight zero-dependency .mscz/.mscx MuseScore version sniffer for engine=auto
+function sniffScoreVersion(buf) {
+  if (!buf || buf.byteLength < 16) return null;
+
+  // Uncompressed .mscx XML directly
+  if (buf[0] === 0x3c) { // '<'
+    const head = buf.subarray(0, Math.min(buf.byteLength, 2048)).toString('utf8');
+    const m = head.match(/<museScore\s+version="([^"]+)"/i);
+    return m ? m[1] : null;
+  }
+
+  // ZIP local file headers ("PK\x03\x04"): find first *.mscx entry and inflate its head
+  let off = 0;
+  while (off + 30 <= buf.byteLength) {
+    if (buf.readUInt32LE(off) !== 0x04034b50) break;
+    const flags = buf.readUInt16LE(off + 6);
+    const method = buf.readUInt16LE(off + 8);
+    const compSize = buf.readUInt32LE(off + 18);
+    const nameLen = buf.readUInt16LE(off + 26);
+    const extraLen = buf.readUInt16LE(off + 28);
+    const nameStart = off + 30;
+    const dataStart = nameStart + nameLen + extraLen;
+    if (dataStart > buf.byteLength) break;
+
+    const name = buf.subarray(nameStart, nameStart + nameLen).toString('utf8');
+    if (name.endsWith('.mscx') && !name.includes('/')) {
+      try {
+        const compSlice = compSize > 0
+          ? buf.subarray(dataStart, Math.min(buf.byteLength, dataStart + compSize))
+          : buf.subarray(dataStart, Math.min(buf.byteLength, dataStart + 65536));
+        let xmlBuf;
+        if (method === 0) {
+          xmlBuf = compSlice.subarray(0, 2048);
+        } else if (method === 8) {
+          xmlBuf = zlib.inflateRawSync(compSlice, { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+        }
+        if (xmlBuf) {
+          const head = xmlBuf.subarray(0, Math.min(xmlBuf.byteLength, 2048)).toString('utf8');
+          const m = head.match(/<museScore\s+version="([^"]+)"/i);
+          if (m) return m[1];
+        }
+      } catch (_) {}
+      break;
+    }
+
+    // Advance to next local header if size is known; otherwise scan for next PK\x03\x04
+    if ((flags & 0x08) === 0 && compSize > 0) {
+      off = dataStart + compSize;
+    } else {
+      const next = buf.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), dataStart);
+      if (next === -1) break;
+      off = next;
+    }
+  }
+  return null;
+}
+
+function selectEngineForVersion(scoreVer, enginesMap, defaultEngineId) {
+  if (!scoreVer) return defaultEngineId;
+  const ids = Array.from(enginesMap.keys());
+  // 1. Exact prefix match (e.g. "4.50" -> "4.5.2", "4.70" -> "4.7.8", "3.02" -> "3.6.2")
+  const m = scoreVer.match(/^(\d+)\.(\d+)/);
+  if (!m) return defaultEngineId;
+  const maj = Number(m[1]);
+  const minRaw = Number(m[2]);
+
+  if (maj <= 3) {
+    const ms3 = ids.find((id) => id.startsWith('3.'));
+    if (ms3) return ms3;
+  } else if (maj === 4) {
+    // MuseScore 4.x uses format versions like 4.10, 4.20, 4.40, 4.50, 4.60, 4.70
+    const minorGuess = minRaw >= 10 ? Math.floor(minRaw / 10) : minRaw;
+    const exactMinor = ids.find((id) => id.startsWith(`4.${minorGuess}.`) || id === `4.${minorGuess}`);
+    if (exactMinor) return exactMinor;
+    // Pick the lowest registered 4.x engine >= minorGuess, or highest 4.x available
+    const ms4s = ids
+      .filter((id) => id.startsWith('4.'))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    for (const id of ms4s) {
+      const pm = id.match(/^4\.(\d+)/);
+      if (pm && Number(pm[1]) >= minorGuess) return id;
+    }
+    if (ms4s.length > 0) return ms4s[ms4s.length - 1];
+  }
+  return defaultEngineId;
+}
+
+function parseCliArgs(argv) {
+  const cfg = {
+    configPath: null,
+    engineFlags: [],
+    defaultEngine: null,
+    unixSocket: null,
+    unixSocketExplicit: false,
+    noUnixSocket: false,
+    socketMode: 0o660,
+    listenHost: null,
+    listenPort: null,
+    workers: Math.min(4, Math.max(1, os.cpus().length)),
+    minWorkers: 0,
+    minWorkersExplicit: false,
+    idleTimeoutS: 60,
+    maxQueue: 64,
+    jobTimeoutMs: 120000,
+    maxBodyMb: 64,
+    maxJobsPerWorker: 250,
+    maxHeapMb: 320,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--help' || a === '-h') {
+      console.log(
+        [
+          'Usage: mscore-daemon [options]',
+          '',
+          'Multi-version MuseScore WebAssembly render orchestrator (MIT).',
+          '',
+          'Engine Options:',
+          '  --config <path>             JSON manifest of engines (see engines.example.json)',
+          '  --engine <id>=<dir>         Register an engine directory (repeatable, e.g. 3.6.2=/path/to/out)',
+          '  --default-engine <id>       Default engine ID when caller omits ?engine= (default: last registered)',
+          '',
+          'Listener & Pool Options:',
+          '  --unix-socket <path>        Unix domain socket path (default: /tmp/mscore-wasm.sock if --listen not set)',
+          '  --no-unix-socket            Disable Unix domain socket listener',
+          '  --socket-mode <octal>       chmod mode for Unix domain socket (default: 0660)',
+          '  --listen <[host:]port>      Optional TCP listener (e.g. 127.0.0.1:8090 or 8090)',
+          '  --workers <N>               Global maximum concurrent Wasm workers across all versions (default: min(4, nproc))',
+          '  --min-workers <N>           Minimum warm workers for default engine while idle (default: 0 = scale-to-zero)',
+          '  --idle-timeout-s <sec>      Terminate idle workers after sec (default: 60, 0=never)',
+          '  --max-queue <N>             Maximum queued requests before returning HTTP 503 (default: 64)',
+          '  --job-timeout-ms <ms>       Per-job end-to-end deadline in milliseconds (default: 120000)',
+          '  --max-body-mb <MB>          Maximum .mscz request body size in MiB (default: 64)',
+          '  --max-jobs-per-worker <N>   Recycle worker after N renders (default: 250)',
+          '  --max-heap-mb <MB>          Recycle worker if Wasm heap exceeds MB (default: 320)',
+        ].join('\n')
+      );
+      process.exit(0);
+    } else if (a === '--config') {
+      cfg.configPath = requireArgValue(argv, i++, a);
+    } else if (a === '--engine') {
+      const raw = requireArgValue(argv, i++, a);
+      const eq = raw.indexOf('=');
+      if (eq <= 0 || eq === raw.length - 1) {
+        throw new Error(`Invalid --engine value '${raw}' (expected <id>=<dir>)`);
+      }
+      cfg.engineFlags.push({ id: raw.slice(0, eq), dir: raw.slice(eq + 1) });
+    } else if (a === '--default-engine') {
+      cfg.defaultEngine = requireArgValue(argv, i++, a);
+    } else if (a === '--unix-socket') {
+      cfg.unixSocket = requireArgValue(argv, i++, a);
+      cfg.unixSocketExplicit = true;
+    } else if (a === '--no-unix-socket') {
+      cfg.noUnixSocket = true;
+    } else if (a === '--socket-mode') {
+      const raw = requireArgValue(argv, i++, a);
+      const mode = parseInt(raw, 8);
+      if (!Number.isInteger(mode) || mode <= 0 || mode > 0o777) {
+        throw new Error(`Invalid octal mode for --socket-mode: '${raw}'`);
+      }
+      cfg.socketMode = mode;
+    } else if (a === '--listen') {
+      const val = requireArgValue(argv, i++, a);
+      const idx = val.lastIndexOf(':');
+      if (idx === -1) {
+        cfg.listenHost = '127.0.0.1';
+        cfg.listenPort = parseNonNegativeInt(val, a, 1);
+      } else {
+        cfg.listenHost = val.slice(0, idx) || '127.0.0.1';
+        cfg.listenPort = parseNonNegativeInt(val.slice(idx + 1), a, 1);
+      }
+      if (cfg.listenPort > 65535) throw new Error(`TCP port out of range: ${cfg.listenPort}`);
+    } else if (a === '--workers') {
+      cfg.workers = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 1);
+    } else if (a === '--min-workers') {
+      cfg.minWorkers = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 0);
+      cfg.minWorkersExplicit = true;
+    } else if (a === '--idle-timeout-s') {
+      cfg.idleTimeoutS = parsePositiveNumber(requireArgValue(argv, i++, a), a, 0);
+    } else if (a === '--max-queue') {
+      cfg.maxQueue = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 1);
+    } else if (a === '--job-timeout-ms') {
+      cfg.jobTimeoutMs = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 100);
+    } else if (a === '--max-body-mb') {
+      cfg.maxBodyMb = parsePositiveNumber(requireArgValue(argv, i++, a), a, 0.1);
+    } else if (a === '--max-jobs-per-worker') {
+      cfg.maxJobsPerWorker = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 1);
+    } else if (a === '--max-heap-mb') {
+      cfg.maxHeapMb = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 32);
+    } else {
+      throw new Error(`Unknown option: ${a}`);
+    }
+  }
+
+  if (cfg.minWorkers > cfg.workers) {
+    if (cfg.minWorkersExplicit) {
+      throw new Error(`--min-workers (${cfg.minWorkers}) cannot exceed --workers (${cfg.workers})`);
+    }
+    cfg.minWorkers = cfg.workers;
+  }
+
+  if (!cfg.noUnixSocket && !cfg.unixSocketExplicit && !cfg.listenPort) {
+    cfg.unixSocket = '/tmp/mscore-wasm.sock';
+  }
+  if (cfg.noUnixSocket) cfg.unixSocket = null;
+  if (!cfg.unixSocket && !cfg.listenPort) {
+    throw new Error('At least one of --unix-socket or --listen must be enabled');
+  }
+
+  return cfg;
+}
+
+function loadEngines(cfg) {
+  const engines = new Map();
+  let configDefault = null;
+
+  if (cfg.configPath) {
+    const absCfg = path.resolve(cfg.configPath);
+    const cfgDir = path.dirname(absCfg);
+    const parsed = JSON.parse(fs.readFileSync(absCfg, 'utf8'));
+    if (parsed.default_engine) configDefault = String(parsed.default_engine);
+    const entries = parsed.engines || {};
+    for (const [id, entry] of Object.entries(entries)) {
+      const rawDir = path.isAbsolute(entry.dir) ? entry.dir : path.resolve(cfgDir, entry.dir);
+      engines.set(id, inferEngineSpec(id, rawDir, entry));
+    }
+  }
+
+  for (const ef of cfg.engineFlags) {
+    engines.set(ef.id, inferEngineSpec(ef.id, ef.dir));
+  }
+
+  if (engines.size === 0) {
+    throw new Error('No MuseScore engines configured. Pass --engine <id>=<dir> or --config <engines.json>');
+  }
+
+  const defaultEngine = cfg.defaultEngine || configDefault || Array.from(engines.keys())[engines.size - 1];
+  if (!engines.has(defaultEngine)) {
+    throw new Error(`Default engine '${defaultEngine}' is not registered (available: ${Array.from(engines.keys()).join(', ')})`);
+  }
+
+  return { engines, defaultEngine };
+}
+
+function parseBoolParam(val, defaultVal) {
+  if (val === null || val === undefined || val === '') return defaultVal;
+  const s = String(val).trim().toLowerCase();
+  if (s === '1' || s === 'true' || s === 'yes' || s === 'on') return true;
+  if (s === '0' || s === 'false' || s === 'no' || s === 'off') return false;
+  return defaultVal;
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  if (res.headersSent || res.writableEnded) return;
+  const body = Buffer.from(JSON.stringify(payload) + '\n');
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': body.byteLength,
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function readRequestBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let chunks = [];
+    let total = 0;
+    let settled = false;
+
+    function fail(err) {
+      if (settled) return;
+      settled = true;
+      chunks = null;
+      reject(err);
+    }
+
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.pause();
+        const err = new Error(`Request body exceeds limit (${maxBytes} bytes)`);
+        err.statusCode = 413;
+        err.closeConnection = true;
+        fail(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const out = Buffer.concat(chunks, total);
+      chunks = null;
+      resolve(out);
+    });
+
+    req.on('aborted', () => {
+      const err = new Error('Client aborted upload');
+      err.clientDisconnected = true;
+      fail(err);
+    });
+
+    req.on('close', () => {
+      if (!settled && !req.complete) {
+        const err = new Error('Connection closed before upload completed');
+        err.clientDisconnected = true;
+        fail(err);
+      }
+    });
+
+    req.on('error', (err) => fail(err));
+  });
+}
+
+function probeUnixSocketLive(socketPath) {
+  return new Promise((resolve) => {
+    const client = net.createConnection({ path: socketPath });
+    let done = false;
+    const finish = (isLive) => {
+      if (done) return;
+      done = true;
+      try { client.destroy(); } catch (_) {}
+      resolve(isLive);
+    };
+    client.once('connect', () => finish(true));
+    client.once('error', () => finish(false));
+    client.setTimeout(500, () => finish(false));
+  });
+}
+
+async function startOrchestrator() {
+  const cfg = parseCliArgs(process.argv.slice(2));
+  const { engines, defaultEngine } = loadEngines(cfg);
+  const startedAt = Date.now();
+
+  let nextWorkerId = 1;
+  let nextJobId = 1;
+  const slots = new Set();
+  const queue = [];
+
+  const engineStats = new Map();
+  for (const id of engines.keys()) {
+    engineStats.set(id, {
+      jobsCompleted: 0,
+      jobsFailed: 0,
+      lastCompileMs: 0,
+    });
+  }
+
+  const stats = {
+    jobsCompleted: 0,
+    jobsFailed: 0,
+    jobsCanceled: 0,
+    workersRecycled: 0,
+    workersEvictedIdle: 0,
+    workersEvictedLru: 0,
+  };
+
+  let shuttingDown = false;
+
+  function terminateChildProcess(child) {
+    return new Promise((resolve) => {
+      if (!child || child.exitCode !== null || child.signalCode !== null) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      child.once('exit', done);
+      try {
+        if (child.stdio[3]) child.stdio[3].destroy();
+        if (child.stdio[4]) child.stdio[4].destroy();
+        child.kill('SIGTERM');
+      } catch (_) {
+        done();
+        return;
+      }
+      const killTimer = setTimeout(() => {
+        if (!settled) {
+          try { child.kill('SIGKILL'); } catch (_) {}
+        }
+      }, 1500);
+      if (killTimer.unref) killTimer.unref();
+    });
+  }
+
+  async function recycleSlot(slot, reason = 'recycle') {
+    if (slot.recycled) return;
+    slot.recycled = true;
+    slot.state = 'draining';
+    slots.delete(slot);
+    if (reason === 'recycle') stats.workersRecycled++;
+    else if (reason === 'idle') stats.workersEvictedIdle++;
+    else if (reason === 'lru') stats.workersEvictedLru++;
+    await terminateChildProcess(slot.child);
+    if (!shuttingDown) {
+      pumpQueue();
+    }
+  }
+
+  function settleTask(task, result) {
+    if (task.settled) return;
+    task.settled = true;
+    if (task.timer) {
+      clearTimeout(task.timer);
+      task.timer = null;
+    }
+    task.resolve(result);
+  }
+
+  function dispatchToSlot(slot, task) {
+    slot.state = 'busy';
+    slot.idleSince = 0;
+    slot.activeTask = task;
+    task.assignedSlot = slot;
+
+    const msczBuf = task.bodyBuf;
+    task.bodyBuf = null;
+    writeFrame(
+      slot.txPipe,
+      {
+        type: 'job',
+        jobId: task.jobId,
+        options: task.options,
+      },
+      msczBuf
+    );
+  }
+
+  function spawnWorkerSlot(engineId) {
+    const spec = engines.get(engineId);
+    return new Promise((resolve, reject) => {
+      const id = nextWorkerId++;
+      const child = spawn(
+        process.execPath,
+        [
+          '--no-wasm-tier-up',
+          '--max-semi-space-size=2',
+          '--max-old-space-size=64',
+          __filename,
+          '--worker-process',
+          JSON.stringify(spec),
+        ],
+        {
+          stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'],
+        }
+      );
+
+      let stderrTail = '';
+      if (child.stderr) {
+        child.stderr.on('data', (chunk) => {
+          stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2048);
+        });
+      }
+
+      const txPipe = child.stdio[3];
+      const rxPipe = child.stdio[4];
+      txPipe.on('error', () => {});
+      rxPipe.on('error', () => {});
+
+      const slot = {
+        id,
+        engineId,
+        pid: child.pid,
+        child,
+        txPipe,
+        rxPipe,
+        state: 'booting',
+        jobsRun: 0,
+        heapBytes: 0,
+        bootMs: 0,
+        idleSince: 0,
+        activeTask: null,
+        recycled: false,
+      };
+      slots.add(slot);
+
+      let readySettled = false;
+
+      attachFrameReader(rxPipe, (msg, payloadBuf) => {
+        if (!msg || slot.recycled) return;
+        if (msg.type === 'ready') {
+          slot.state = 'idle';
+          slot.idleSince = Date.now();
+          slot.bootMs = msg.bootMs || 0;
+          slot.heapBytes = msg.heapBytes || 0;
+          if (msg.compileMs) {
+            engineStats.get(engineId).lastCompileMs = msg.compileMs;
+          }
+          if (!readySettled) {
+            readySettled = true;
+            resolve(slot);
+          }
+          pumpQueue();
+        } else if (msg.type === 'init_error') {
+          slot.recycled = true;
+          slots.delete(slot);
+          terminateChildProcess(child);
+          if (!readySettled) {
+            readySettled = true;
+            reject(new Error(msg.error));
+          }
+          pumpQueue();
+        } else if (msg.type === 'result') {
+          const task = slot.activeTask;
+          if (!task || task.jobId !== msg.jobId) return;
+          slot.activeTask = null;
+          slot.jobsRun++;
+          slot.heapBytes = msg.heapBytes || slot.heapBytes;
+
+          const es = engineStats.get(engineId);
+          if (msg.ok) {
+            stats.jobsCompleted++;
+            es.jobsCompleted++;
+          } else {
+            stats.jobsFailed++;
+            es.jobsFailed++;
+          }
+
+          msg.tarBuf = payloadBuf;
+          settleTask(task, msg);
+
+          const overJobs = slot.jobsRun >= cfg.maxJobsPerWorker;
+          const overHeap = slot.heapBytes > cfg.maxHeapMb * 1024 * 1024;
+          if (msg.trap || overJobs || overHeap) {
+            recycleSlot(slot, 'recycle');
+          } else {
+            slot.state = 'idle';
+            slot.idleSince = Date.now();
+            pumpQueue();
+          }
+        }
+      });
+
+      child.on('error', (err) => {
+        const task = slot.activeTask;
+        if (task) {
+          slot.activeTask = null;
+          stats.jobsFailed++;
+          engineStats.get(engineId).jobsFailed++;
+          settleTask(task, { ok: false, status: 500, error: `Worker process error: ${err.message}` });
+        }
+        if (!readySettled) {
+          readySettled = true;
+          slot.recycled = true;
+          slots.delete(slot);
+          reject(err);
+        } else {
+          recycleSlot(slot, 'recycle');
+        }
+      });
+
+      child.on('exit', (code, signal) => {
+        if (slot.recycled || shuttingDown) return;
+        const detail = signal ? `signal ${signal}` : `code ${code}`;
+        const task = slot.activeTask;
+        if (task) {
+          slot.activeTask = null;
+          stats.jobsFailed++;
+          engineStats.get(engineId).jobsFailed++;
+          settleTask(task, { ok: false, status: 500, error: `Worker process exited unexpectedly (${detail})` });
+        }
+        if (!readySettled) {
+          readySettled = true;
+          slot.recycled = true;
+          slots.delete(slot);
+          reject(new Error(`Worker (${engineId}) exited during init (${detail}): ${stderrTail.trim()}`));
+        } else {
+          recycleSlot(slot, 'recycle');
+        }
+      });
+    });
+  }
+
+  function failQueuedForEngine(engineId, errMsg) {
+    let anyAlive = false;
+    for (const s of slots) {
+      if (s.engineId === engineId && !s.recycled) {
+        anyAlive = true;
+        break;
+      }
+    }
+    if (anyAlive) return;
+    for (let i = 0; i < queue.length; ) {
+      const t = queue[i];
+      if (t.engineId === engineId) {
+        queue.splice(i, 1);
+        t.bodyBuf = null;
+        stats.jobsFailed++;
+        engineStats.get(engineId).jobsFailed++;
+        settleTask(t, { ok: false, status: 500, error: `Engine '${engineId}' worker init failed: ${errMsg}` });
+      } else {
+        i++;
+      }
+    }
+  }
+
+  function pumpQueue() {
+    if (shuttingDown) return;
+
+    // 1. Dispatch queued tasks to matching idle workers
+    for (let i = 0; i < queue.length; ) {
+      const task = queue[i];
+      if (task.settled) {
+        queue.splice(i, 1);
+        continue;
+      }
+      let matchedSlot = null;
+      for (const s of slots) {
+        if (s.state === 'idle' && s.engineId === task.engineId) {
+          matchedSlot = s;
+          break;
+        }
+      }
+      if (matchedSlot) {
+        queue.splice(i, 1);
+        dispatchToSlot(matchedSlot, task);
+      } else {
+        i++;
+      }
+    }
+
+    // 2. For remaining queued tasks without a matching idle/booting worker, spawn or LRU-evict
+    const pendingByEngine = new Map();
+    for (const t of queue) {
+      if (!t.settled) pendingByEngine.set(t.engineId, (pendingByEngine.get(t.engineId) || 0) + 1);
+    }
+
+    for (const [engineId, pendingCount] of pendingByEngine.entries()) {
+      let bootingForEngine = 0;
+      for (const s of slots) {
+        if (s.engineId === engineId && s.state === 'booting') bootingForEngine++;
+      }
+      let need = Math.max(0, pendingCount - bootingForEngine);
+      while (need > 0) {
+        if (slots.size < cfg.workers) {
+          need--;
+          spawnWorkerSlot(engineId).catch((err) => {
+            console.error(`[mscore-daemon] Failed spawning worker for engine '${engineId}':`, err.message);
+            failQueuedForEngine(engineId, err.message);
+          });
+        } else {
+          // Global worker cap reached: find oldest idle worker of a DIFFERENT engine to LRU-evict
+          let victim = null;
+          for (const s of slots) {
+            if (s.state === 'idle' && s.engineId !== engineId) {
+              if (!victim || s.idleSince < victim.idleSince) victim = s;
+            }
+          }
+          if (!victim) break; // All slots are busy or booting
+          need--;
+          // Synchronously claim the slot by detaching victim before spawning replacement
+          recycleSlot(victim, 'lru');
+          spawnWorkerSlot(engineId).catch((err) => {
+            console.error(`[mscore-daemon] Failed spawning worker for engine '${engineId}' after LRU eviction:`, err.message);
+            failQueuedForEngine(engineId, err.message);
+          });
+        }
+      }
+    }
+  }
+
+  // Periodic idle eviction sweep for scale-to-zero workers
+  let idleSweepTimer = null;
+  if (cfg.idleTimeoutS > 0) {
+    const sweepIntervalMs = Math.max(100, Math.min(1000, Math.floor((cfg.idleTimeoutS * 1000) / 2)));
+    idleSweepTimer = setInterval(() => {
+      if (shuttingDown || queue.length > 0 || slots.size <= cfg.minWorkers) return;
+      const now = Date.now();
+      const idleLimitMs = cfg.idleTimeoutS * 1000;
+      for (const slot of Array.from(slots)) {
+        if (slots.size <= cfg.minWorkers) break;
+        if (slot.state === 'idle' && slot.idleSince > 0 && (now - slot.idleSince) >= idleLimitMs) {
+          recycleSlot(slot, 'idle');
+        }
+      }
+    }, sweepIntervalMs);
+    if (idleSweepTimer.unref) idleSweepTimer.unref();
+  }
+
+  if (cfg.minWorkers > 0) {
+    await Promise.all(Array.from({ length: cfg.minWorkers }, () => spawnWorkerSlot(defaultEngine)));
+  }
+
+  const maxBodyBytes = Math.floor(cfg.maxBodyMb * 1024 * 1024);
+
+  async function handleRequest(req, res) {
+    const parsedUrl = new URL(req.url || '/', 'http://localhost');
+    const pathname = parsedUrl.pathname;
+
+    if (req.method === 'GET' && pathname === '/engines') {
+      const list = {};
+      for (const [id, spec] of engines.entries()) {
+        list[id] = {
+          version: spec.version,
+          adapter: spec.adapter,
+          dir: spec.dir,
+          is_default: id === defaultEngine,
+        };
+      }
+      return sendJson(res, 200, { ok: true, default_engine: defaultEngine, engines: list });
+    }
+
+    if (req.method === 'GET' && pathname === '/status') {
+      const workerList = [];
+      const perEngine = {};
+      for (const [id, spec] of engines.entries()) {
+        const es = engineStats.get(id);
+        perEngine[id] = {
+          version: spec.version,
+          adapter: spec.adapter,
+          workers_idle: 0,
+          workers_busy: 0,
+          workers_booting: 0,
+          jobs_completed: es.jobsCompleted,
+          jobs_failed: es.jobsFailed,
+          wasm_compile_ms: Number(es.lastCompileMs.toFixed(1)),
+        };
+      }
+
+      let idle = 0;
+      let busy = 0;
+      let booting = 0;
+      for (const s of slots) {
+        if (s.state === 'idle') {
+          idle++;
+          perEngine[s.engineId].workers_idle++;
+        } else if (s.state === 'busy') {
+          busy++;
+          perEngine[s.engineId].workers_busy++;
+        } else if (s.state === 'booting') {
+          booting++;
+          perEngine[s.engineId].workers_booting++;
+        }
+        workerList.push({
+          id: s.id,
+          pid: s.pid,
+          engine: s.engineId,
+          state: s.state,
+          jobs_run: s.jobsRun,
+          boot_ms: Number(s.bootMs.toFixed(1)),
+          heap_mb: Number((s.heapBytes / (1024 * 1024)).toFixed(1)),
+        });
+      }
+
+      const liveWorkers = idle + busy + booting;
+      const healthy = !shuttingDown && (cfg.minWorkers === 0 || liveWorkers > 0);
+      return sendJson(res, healthy ? 200 : 503, {
+        ok: healthy,
+        orchestrator: 'mscore-wasm',
+        mode: 'stream-only',
+        isolation: 'child-process',
+        default_engine: defaultEngine,
+        uptime_s: Number(((Date.now() - startedAt) / 1000).toFixed(1)),
+        scaled_to_zero: liveWorkers === 0,
+        min_workers: cfg.minWorkers,
+        max_workers: cfg.workers,
+        workers_total: slots.size,
+        workers_idle: idle,
+        workers_busy: busy,
+        workers_booting: booting,
+        queue_depth: queue.length,
+        jobs_completed: stats.jobsCompleted,
+        jobs_failed: stats.jobsFailed,
+        jobs_canceled: stats.jobsCanceled,
+        workers_recycled: stats.workersRecycled,
+        workers_evicted_idle: stats.workersEvictedIdle,
+        workers_evicted_lru: stats.workersEvictedLru,
+        engines: perEngine,
+        workers: workerList,
+      });
+    }
+
+    const renderMatch = pathname === '/render'
+      ? { pathEngine: null }
+      : (pathname.startsWith('/render/') ? { pathEngine: decodeURIComponent(pathname.slice('/render/'.length)) } : null);
+
+    if (req.method === 'POST' && renderMatch) {
+      if (shuttingDown) {
+        req.resume();
+        return sendJson(res, 503, { ok: false, error: 'Daemon is shutting down' });
+      }
+
+      const sp = parsedUrl.searchParams;
+      if (sp.has('out_dir') || req.headers['x-out-dir']) {
+        req.resume();
+        return sendJson(res, 400, {
+          ok: false,
+          error: 'out_dir disk writes are disabled; mscore-daemon streams application/x-tar directly to the caller',
+        });
+      }
+
+      if (queue.length >= cfg.maxQueue) {
+        req.resume();
+        return sendJson(res, 503, {
+          ok: false,
+          error: `Render queue is full (${cfg.maxQueue} pending jobs)`,
+        });
+      }
+
+      const requestedEngine = String(
+        renderMatch.pathEngine || sp.get('engine') || req.headers['x-render-engine'] || defaultEngine
+      ).trim();
+
+      if (requestedEngine !== 'auto' && !engines.has(requestedEngine)) {
+        req.resume();
+        return sendJson(res, 400, {
+          ok: false,
+          error: `Unknown engine '${requestedEngine}' (available: ${Array.from(engines.keys()).join(', ')}, auto)`,
+        });
+      }
+
+      const formatsRaw = sp.get('formats') || req.headers['x-render-formats'] || 'png';
+      const formats = String(formatsRaw)
+        .split(',')
+        .map((s) => s.trim().toLowerCase().replace(/^\./, ''))
+        .filter(Boolean);
+      const allowedFormats = new Set(['png', 'pdf', 'svg', 'metajson']);
+      if (formats.length === 0) {
+        req.resume();
+        return sendJson(res, 400, { ok: false, error: 'At least one output format is required' });
+      }
+      for (const f of formats) {
+        if (!allowedFormats.has(f)) {
+          req.resume();
+          return sendJson(res, 400, { ok: false, error: `Unsupported output format: ${f}` });
+        }
+      }
+
+      const dpiVal = parseFloat(sp.get('dpi') || req.headers['x-render-dpi'] || '144');
+      const dpi = Number.isFinite(dpiVal) ? Math.min(1200, Math.max(36, dpiVal)) : 144;
+      const grayscale = parseBoolParam(sp.get('grayscale') ?? req.headers['x-render-grayscale'], true);
+      const transparent = parseBoolParam(sp.get('transparent') ?? req.headers['x-render-transparent'], false);
+      const force = parseBoolParam(sp.get('force') ?? req.headers['x-render-force'], false);
+      const trimVal = parseInt(sp.get('trim') ?? req.headers['x-render-trim'] ?? '-1', 10);
+      const trim = Number.isFinite(trimVal) ? Math.min(2000, Math.max(-1, trimVal)) : -1;
+      const scope = String(sp.get('scope') || req.headers['x-render-scope'] || 'parts').toLowerCase();
+      if (!['parts', 'full', 'both'].includes(scope)) {
+        req.resume();
+        return sendJson(res, 400, { ok: false, error: `Invalid scope '${scope}' (expected parts, full, or both)` });
+      }
+
+      const reqTimeout = parseInt(sp.get('timeout_ms') || '', 10);
+      const timeoutMs = Number.isFinite(reqTimeout) && reqTimeout > 0
+        ? Math.min(cfg.jobTimeoutMs, reqTimeout)
+        : cfg.jobTimeoutMs;
+
+      let bodyBuf;
+      try {
+        bodyBuf = await readRequestBody(req, maxBodyBytes);
+      } catch (err) {
+        if (err.clientDisconnected) return;
+        const status = err.statusCode || 400;
+        if (err.closeConnection) {
+          const payload = Buffer.from(JSON.stringify({ ok: false, error: err.message }) + '\n');
+          res.writeHead(status, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': payload.byteLength,
+            Connection: 'close',
+          });
+          res.end(payload, () => {
+            try { req.destroy(); } catch (_) {}
+          });
+          return;
+        }
+        return sendJson(res, status, { ok: false, error: err.message });
+      }
+
+      if (!bodyBuf || bodyBuf.byteLength === 0) {
+        return sendJson(res, 400, { ok: false, error: 'Empty .mscz request body' });
+      }
+
+      let engineId = requestedEngine;
+      let detectedScoreVersion = null;
+      if (requestedEngine === 'auto') {
+        detectedScoreVersion = sniffScoreVersion(bodyBuf);
+        engineId = selectEngineForVersion(detectedScoreVersion, engines, defaultEngine);
+      }
+      const engineSpec = engines.get(engineId);
+
+      const jobId = nextJobId++;
+      const result = await new Promise((resolve) => {
+        const task = {
+          jobId,
+          engineId,
+          bodyBuf,
+          timeoutMs,
+          options: { formats, dpi, grayscale, transparent, trim, force, scope },
+          resolve,
+          timer: null,
+          assignedSlot: null,
+          settled: false,
+        };
+
+        task.timer = setTimeout(async () => {
+          if (task.settled) return;
+          const slot = task.assignedSlot;
+          if (!slot) {
+            const idx = queue.indexOf(task);
+            if (idx !== -1) queue.splice(idx, 1);
+            stats.jobsFailed++;
+            engineStats.get(engineId).jobsFailed++;
+            settleTask(task, {
+              ok: false,
+              status: 504,
+              error: `Render job timed out in queue after ${timeoutMs} ms`,
+            });
+            return;
+          }
+          if (slot.activeTask === task) {
+            slot.activeTask = null;
+            stats.jobsFailed++;
+            engineStats.get(engineId).jobsFailed++;
+            await recycleSlot(slot, 'recycle');
+            settleTask(task, {
+              ok: false,
+              status: 504,
+              error: `Render job timed out after ${timeoutMs} ms`,
+            });
+          }
+        }, timeoutMs);
+
+        res.once('close', () => {
+          if (!task.settled && !task.assignedSlot && !res.writableEnded) {
+            const idx = queue.indexOf(task);
+            if (idx !== -1) queue.splice(idx, 1);
+            task.bodyBuf = null;
+            stats.jobsCanceled++;
+            settleTask(task, { ok: false, canceled: true });
+          }
+        });
+
+        queue.push(task);
+        pumpQueue();
+      });
+
+      if (result.canceled) return;
+
+      if (!result.ok) {
+        return sendJson(res, result.status || 500, {
+          ok: false,
+          engine: engineId,
+          error: result.error,
+          logs: result.logs || [],
+          elapsed_ms: result.elapsedMs ? Number(result.elapsedMs.toFixed(1)) : undefined,
+        });
+      }
+
+      const tarBuf = result.tarBuf;
+      result.tarBuf = null;
+      const safeTitle = encodeURIComponent(String(result.meta.title || '').slice(0, 120));
+      const respHeaders = {
+        'Content-Type': 'application/x-tar',
+        'Content-Length': tarBuf.byteLength,
+        'X-Render-Engine': engineId,
+        'X-Render-Part-Count': String(result.meta.part_count ?? (result.meta.parts ? result.meta.parts.length : 0)),
+        'X-Render-File-Count': String(result.files.length),
+        'X-Render-Elapsed-Ms': result.elapsedMs.toFixed(1),
+        'X-Render-Title': safeTitle,
+      };
+      if (detectedScoreVersion) {
+        respHeaders['X-Render-Detected-Version'] = detectedScoreVersion;
+      }
+      res.writeHead(200, respHeaders);
+      return res.end(tarBuf);
+    }
+
+    req.resume();
+    return sendJson(res, 404, { ok: false, error: `Not found: ${req.method} ${pathname}` });
+  }
+
+  function safeRequestListener(req, res) {
+    handleRequest(req, res).catch((err) => {
+      console.error('[mscore-daemon] Unhandled request error:', err);
+      if (!res.headersSent && !res.writableEnded) {
+        sendJson(res, 500, { ok: false, error: 'Internal server error' });
+      } else {
+        try { res.destroy(); } catch (_) {}
+      }
+    });
+  }
+
+  const servers = [];
+  let boundSocketStat = null;
+  const engineListDesc = Array.from(engines.values())
+    .map((e) => e.id)
+    .join(', ');
+  const poolDesc = `engines=[${engineListDesc}], default=${defaultEngine}, ${cfg.minWorkers}..${cfg.workers} workers, idle_timeout=${cfg.idleTimeoutS}s`;
+
+  if (cfg.listenPort) {
+    const tcpServer = http.createServer(safeRequestListener);
+    await new Promise((resolve, reject) => {
+      tcpServer.once('error', reject);
+      tcpServer.listen(cfg.listenPort, cfg.listenHost, resolve);
+    });
+    servers.push(tcpServer);
+    console.log(`[mscore-daemon] Listening on TCP http://${cfg.listenHost}:${cfg.listenPort} (${poolDesc})`);
+  }
+
+  if (cfg.unixSocket) {
+    fs.mkdirSync(path.dirname(cfg.unixSocket), { recursive: true });
+    if (fs.existsSync(cfg.unixSocket)) {
+      const st = fs.lstatSync(cfg.unixSocket);
+      if (!st.isSocket()) {
+        throw new Error(`Refusing to unlink non-socket file at ${cfg.unixSocket}`);
+      }
+      if (await probeUnixSocketLive(cfg.unixSocket)) {
+        for (const srv of servers) {
+          try { srv.close(); } catch (_) {}
+        }
+        throw new Error(`EADDRINUSE: Another live server is already listening on ${cfg.unixSocket}`);
+      }
+      fs.unlinkSync(cfg.unixSocket);
+    }
+
+    const udsServer = http.createServer(safeRequestListener);
+    const prevUmask = process.umask(0o177);
+    try {
+      await new Promise((resolve, reject) => {
+        udsServer.once('error', reject);
+        udsServer.listen(cfg.unixSocket, resolve);
+      });
+    } finally {
+      process.umask(prevUmask);
+    }
+    fs.chmodSync(cfg.unixSocket, cfg.socketMode);
+    boundSocketStat = fs.lstatSync(cfg.unixSocket);
+    servers.push(udsServer);
+    console.log(`[mscore-daemon] Listening on Unix socket ${cfg.unixSocket} (${poolDesc})`);
+  }
+
+  async function shutdown(sig) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[mscore-daemon] Received ${sig}, draining and shutting down...`);
+    if (idleSweepTimer) {
+      clearInterval(idleSweepTimer);
+      idleSweepTimer = null;
+    }
+
+    for (const srv of servers) {
+      try { srv.close(); } catch (_) {}
+    }
+
+    while (queue.length > 0) {
+      const task = queue.shift();
+      task.bodyBuf = null;
+      settleTask(task, { ok: false, status: 503, error: 'Daemon shutting down' });
+    }
+
+    const drainDeadline = Date.now() + 5000;
+    while (Date.now() < drainDeadline) {
+      let busyCount = 0;
+      for (const s of slots) {
+        if (s.activeTask) busyCount++;
+      }
+      if (busyCount === 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    await Promise.all(Array.from(slots, (s) => terminateChildProcess(s.child)));
+
+    if (cfg.unixSocket && boundSocketStat) {
+      try {
+        const cur = fs.lstatSync(cfg.unixSocket);
+        if (cur.dev === boundSocketStat.dev && cur.ino === boundSocketStat.ino) {
+          fs.unlinkSync(cfg.unixSocket);
+        }
+      } catch (_) {}
+    }
+    process.exit(0);
+  }
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+startOrchestrator().catch((err) => {
+  console.error('[mscore-daemon] Fatal startup error:', err.message || err);
+  process.exit(1);
+});

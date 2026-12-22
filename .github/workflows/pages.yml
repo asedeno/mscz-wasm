@@ -1,0 +1,82 @@
+name: Deploy GitHub Pages Demo
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to deploy (default: latest)'
+        required: false
+        default: 'latest'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Assemble static demo site from release tarballs
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag || 'latest' }}
+        run: |
+          set -euo pipefail
+          if [ "${TAG}" = "latest" ]; then
+            BASE_URL="https://github.com/${REPO}/releases/latest/download"
+          else
+            BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          fi
+
+          TMP="$(mktemp -d)"
+          SITE="_site"
+          rm -rf "${SITE}"
+          mkdir -p "${SITE}/fixtures"
+
+          echo "=== Fetching release-manifest.json and SHA256SUMS.txt from ${BASE_URL} ==="
+          curl -fsSL "${BASE_URL}/release-manifest.json" -o "${TMP}/release-manifest.json"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP}/SHA256SUMS.txt"
+
+          VERSIONS="$(python3 -c "import json, sys; print(' '.join(sorted(json.load(open(sys.argv[1]))['versions'].keys())))" "${TMP}/release-manifest.json")"
+          for ver in ${VERSIONS}; do
+            asset="mscz-wasm-${ver}.tar.gz"
+            echo "=== Downloading and verifying ${asset} ==="
+            curl -fsSL "${BASE_URL}/${asset}" -o "${TMP}/${asset}"
+            (cd "${TMP}" && grep "  ${asset}\$" SHA256SUMS.txt | sha256sum -c -)
+            mkdir -p "${TMP}/unpack-${ver}"
+            tar -xzf "${TMP}/${asset}" -C "${TMP}/unpack-${ver}" web
+            mv "${TMP}/unpack-${ver}/web" "${SITE}/${ver}"
+            rm -f "${TMP}/${asset}"
+          done
+
+          cp pages/index.html "${SITE}/index.html"
+          cp "${TMP}/release-manifest.json" "${SITE}/versions.json"
+          cp test-fixtures/*.mscz "${SITE}/fixtures/"
+          touch "${SITE}/.nojekyll"
+          du -sh "${SITE}" "${SITE}"/*
+          rm -rf "${TMP}"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

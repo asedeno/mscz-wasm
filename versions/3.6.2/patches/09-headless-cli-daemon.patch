@@ -1,0 +1,615 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/musescore.cpp b/mscore/musescore.cpp
+index c08a15ecd3..0f3e5a9609 100644
+--- a/mscore/musescore.cpp
++++ b/mscore/musescore.cpp
+@@ -16,6 +16,10 @@
+ #include <QStyleFactory>
+ #include <QStandardPaths>
+ #include <QDir>
++#include "libmscore/imageStore.h"
++#ifdef Q_OS_WASM
++#include <emscripten/emscripten.h>
++#endif
+ 
+ #include "config.h"
+ 
+@@ -71,7 +75,9 @@
+ #include "importexport/midiimport/importmidi_instrument.h"
+ #include "importexport/midiimport/importmidi_operations.h"
+ 
++#ifndef Q_OS_WASM
+ #include "migration/scoremigrationdialog.h"
++#endif
+ #include "scorecmp/scorecmp.h"
+ #include "script/recorderwidget.h"
+ #include "libmscore/scorediff.h"
+@@ -96,7 +102,9 @@
+ #include "plugin/pluginManager.h"
+ #include "plugin/qmlpluginengine.h"
+ #endif
++#ifndef Q_OS_WASM
+ #include "helpBrowser.h"
++#endif
+ #include "drumtools.h"
+ #include "editstafftype.h"
+ #include "texttools.h"
+@@ -129,7 +137,9 @@
+ #include "audio/midi/event.h"
+ #include "audio/midi/fluid/fluid.h"
+ 
++#ifdef SCRIPT_INTERFACE
+ #include "plugin/qmlplugin.h"
++#endif
+ #include "accessibletoolbutton.h"
+ #include "toolbuttonmenu.h"
+ #include "searchComboBox.h"
+@@ -189,6 +199,7 @@ QString dataPath;
+ QString iconPath;
+ 
+ bool converterMode = false;
++static bool daemonMode = false;
+ static bool rawDiffMode = false;
+ static bool diffMode = false;
+ static bool scriptTestMode = false;
+@@ -763,17 +774,21 @@ bool MuseScore::importExtension(QString path)
+       infoMsgBox->setStandardButtons({});
+       infoMsgBox->setText(QString("<p align='center'>") + tr("Please wait; unpacking extension…") + QString("</p>"));
+ 
++      MQZipReader* zipFile3 = new MQZipReader(path);
++#ifdef Q_OS_WASM
++      bool unzipResult = zipFile3->extractAll(QString("%1/%2/%3").arg(preferences.getString(PREF_APP_PATHS_MYEXTENSIONS)).arg(extensionId).arg(version));
++#else
+       //setup async run of long operations
+       QFutureWatcher<bool> futureWatcherUnzip;
+       connect(&futureWatcherUnzip, SIGNAL(finished()), this, SLOT(onLongOperationFinished()));
+ 
+-      MQZipReader* zipFile3 = new MQZipReader(path);
+       // Unzip the extension asynchronously
+       QFuture<bool> futureUnzip = QtConcurrent::run(zipFile3, &MQZipReader::extractAll, QString("%1/%2/%3").arg(preferences.getString(PREF_APP_PATHS_MYEXTENSIONS)).arg(extensionId).arg(version));
+       futureWatcherUnzip.setFuture(futureUnzip);
+       if (!MScore::noGui)
+             infoMsgBox->exec();
+       bool unzipResult = futureUnzip.result();
++#endif
+       zipFile3->close();
+       delete zipFile3;
+       zipFile3 = nullptr;
+@@ -835,6 +850,9 @@ bool MuseScore::importExtension(QString path)
+                   }
+             };
+       if (!enableExperimental) {
++#ifdef Q_OS_WASM
++            loadSoundFontAsync();
++#else
+             //load soundfonts async
+             QFuture<void> futureLoadSFs = QtConcurrent::run(loadSoundFontAsync);
+             QFutureWatcher<void> futureWatcherLoadSFs;
+@@ -845,6 +863,7 @@ bool MuseScore::importExtension(QString path)
+                   infoMsgBox->exec();
+             else
+                   futureLoadSFs.waitForFinished();
++#endif
+             }
+ 
+       // after install: refresh workspaces if needed
+@@ -2055,6 +2074,10 @@ IPlayPanel* MuseScore::playPanelInterface() const
+ 
+ void MuseScore::onFocusWindowChanged(QWindow* w)
+       {
++#ifdef Q_OS_WASM
++      _lastFocusWindow = w;
++      _lastFocusWindowIsQQuickView = false;
++#else
+       const QWindow* mscoreWindow = windowHandle();
+ 
+       if (!QApplication::focusWidget() && _lastFocusWindow
+@@ -2072,6 +2095,7 @@ void MuseScore::onFocusWindowChanged(QWindow* w)
+ 
+       _lastFocusWindow = w;
+       _lastFocusWindowIsQQuickView = qobject_cast<QQuickView*>(_lastFocusWindow);
++#endif
+       }
+ 
+ //---------------------------------------------------------
+@@ -2324,8 +2348,10 @@ void MuseScore::resetAndRestart()
+                    QMessageBox::Yes|QMessageBox::No, QMessageBox::No);
+       if (ret == QMessageBox::Yes ) {
+              close();
++#ifndef Q_OS_WASM
+              QStringList args("-F");
+              QProcess::startDetached(qApp->arguments()[0], args);
++#endif
+              }
+       }
+ 
+@@ -2475,6 +2501,8 @@ int MuseScore::appendScore(MasterScore* score)
+ 
+ void MuseScore::addRecentScore(Score* score)
+       {
++      if (MScore::noGui)
++            return;
+       QString path = score->importedFilePath(); // defined for scores imported from e.g. MIDI files
+       addRecentScore(path);
+       path = score->masterScore()->fileInfo()->absoluteFilePath();
+@@ -2606,10 +2634,14 @@ void MuseScore::reloadInstrumentTemplates()
+ 
+ void MuseScore::askMigrateScore(Score* score)
+       {
++#ifdef Q_OS_WASM
++      Q_UNUSED(score);
++#else
+       if (!preferences.getBool(PREF_MIGRATION_DO_NOT_ASK_ME_AGAIN) && score->mscVersion() < MSCVERSION) {
+             ScoreMigrationDialog* migrationDialog = new ScoreMigrationDialog(mscore->getQmlUiEngine(), score);
+             migrationDialog->show();
+             }
++#endif
+       }
+ 
+ //---------------------------------------------------------
+@@ -3343,7 +3375,19 @@ void MuseScore::removeTab(int i)
+             QFile f(tmpName);
+             f.remove();
+             }
++      if (Movements* mv = score->movements()) {
++            const std::vector<MasterScore*> allMovements = *mv;
++            delete mv;
++            for (MasterScore* m : allMovements) {
++                  if (m) {
++                        m->setMovements(nullptr);
++                        if (m != score)
++                              delete m;
++                        }
++                  }
++            }
+       delete score;
++      imageStore.clearUnused();
+       // Shouldn't be necessary... but fix #21841
+       update();
+       }
+@@ -3572,6 +3616,53 @@ static void loadScores(const QStringList& argv)
+ 
+ static bool doConvert(Score *cs, const QString& fn);
+ 
++static QStringList computeExcerptBaseNames(const Score* cs, bool reserveScoreName)
++      {
++      QStringList result;
++      if (!cs)
++            return result;
++      QSet<QString> usedLower;
++      if (reserveScoreName)
++            usedLower.insert(QStringLiteral("score"));
++      for (Excerpt* e : cs->excerpts()) {
++            Score* pScore = e ? e->partScore() : nullptr;
++            QString base = mscore->saveFilename(pScore ? pScore->title() : QString());
++            if (base.isEmpty())
++                  base = QStringLiteral("Part");
++            QString candidate = base;
++            int suffix = 2;
++            while (usedLower.contains(candidate.toLower()))
++                  candidate = QStringLiteral("%1_%2").arg(base).arg(suffix++);
++            usedLower.insert(candidate.toLower());
++            result.push_back(candidate);
++            }
++      return result;
++      }
++
++static void destroyConverterScore(Score* s)
++      {
++      if (!s)
++            return;
++      MasterScore* ms = s->masterScore();
++      if (!ms) {
++            delete s;
++            return;
++            }
++      if (Movements* mv = ms->movements()) {
++            const std::vector<MasterScore*> allMovements = *mv;
++            delete mv;
++            for (MasterScore* m : allMovements) {
++                  if (m) {
++                        m->setMovements(nullptr);
++                        if (m != ms)
++                              delete m;
++                        }
++                  }
++            }
++      delete ms;
++      imageStore.clearUnused();
++      }
++
+ static bool doConvert(Score* cs, const QJsonArray& outFiles, QString plugin)
+       {
+       LayoutMode layoutMode = cs->layoutMode();
+@@ -3593,6 +3684,17 @@ static bool doConvert(Score* cs, const QJsonArray& outFiles, QString plugin)
+                   }
+             mscore->unloadPlugins();
+             }
++
++      bool hasFullScoreStringOut = false;
++      for (const QJsonValue& outFile : outFiles) {
++            if (outFile.isString()) {
++                  const QString base = QFileInfo(outFile.toString()).completeBaseName();
++                  if (base.compare(QLatin1String("Score"), Qt::CaseInsensitive) == 0)
++                        hasFullScoreStringOut = true;
++                  }
++            }
++      const QStringList excerptBases = computeExcerptBaseNames(cs, hasFullScoreStringOut);
++
+       for (const QJsonValue& outFile : outFiles) {
+             if (outFile.isArray()) {
+                   QJsonArray fns = outFile.toArray();
+@@ -3604,12 +3706,17 @@ static bool doConvert(Score* cs, const QJsonArray& outFiles, QString plugin)
+                   if (cs->excerpts().size() == 0)
+                         // no parts, silently ignore
+                         continue;
+-                  // convert parts
++                  // convert parts with deterministic collision-free base names
+                   QString fnbeg = fns[0].toString();
+                   QString fnend = fns[1].toString();
+-                  for (Excerpt* e : cs->excerpts()) {
++                  const QList<Excerpt*>& exList = cs->excerpts();
++                  for (int idx = 0; idx < exList.size(); ++idx) {
++                        Excerpt* e = exList.at(idx);
+                         Score* pScore = e->partScore();
+-                        QString partfn = fnbeg + mscore->saveFilename(pScore->title()) + fnend;
++                        const QString baseName = (idx < excerptBases.size())
++                              ? excerptBases.at(idx)
++                              : mscore->saveFilename(pScore->title());
++                        QString partfn = fnbeg + baseName + fnend;
+                         fprintf(stderr, "\tpart <%s>\n", qPrintable(partfn));
+                         QFileInfo fi(partfn);
+                         if (!mscore->saveAs(pScore, true, partfn, fi.suffix()))
+@@ -3743,7 +3850,7 @@ static bool convert(const QString& inFile, const QJsonArray& outFiles, const QSt
+       bool success = doConvert(score, outFiles, plugin);
+       fprintf(stderr, success ? "... success!\n" : "... failed!\n");
+       if (plugin.isEmpty())
+-            delete score;
++            destroyConverterScore(score);
+       else
+             mscore->closeScore(score);
+       mscore->setCurrentScore(nullptr);
+@@ -3812,6 +3919,142 @@ static bool doProcessJob(QString jsonFile)
+       return true;
+       }
+ 
++#ifdef Q_OS_WASM
++static char* allocDaemonJsonResponse(const QJsonObject& obj)
++      {
++      const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++      char* out = static_cast<char*>(malloc(size_t(bytes.size()) + 1));
++      if (!out)
++            return nullptr;
++      if (!bytes.isEmpty())
++            memcpy(out, bytes.constData(), size_t(bytes.size()));
++      out[bytes.size()] = '\0';
++      return out;
++      }
++
++char* runDaemonJob(const char* reqJsonUtf8)
++      {
++      QJsonObject resp;
++      MScore::lastError.clear();
++      MScore::setError(MS_NO_ERROR);
++
++      if (!mscore) {
++            resp["ok"] = false;
++            resp["status"] = 500;
++            resp["error"] = QStringLiteral("MuseScore runtime not initialized");
++            return allocDaemonJsonResponse(resp);
++            }
++
++      QJsonParseError pe;
++      const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(reqJsonUtf8 ? reqJsonUtf8 : ""), &pe);
++      if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
++            resp["ok"] = false;
++            resp["status"] = 400;
++            resp["error"] = QStringLiteral("Invalid request JSON: ") + pe.errorString();
++            return allocDaemonJsonResponse(resp);
++            }
++
++      const QJsonObject req = doc.object();
++      const QString inFile = req.value(QStringLiteral("in")).toString();
++      QString outDir = req.value(QStringLiteral("out_dir")).toString();
++      if (inFile.isEmpty() || outDir.isEmpty()) {
++            resp["ok"] = false;
++            resp["status"] = 400;
++            resp["error"] = QStringLiteral("Missing 'in' or 'out_dir'");
++            return allocDaemonJsonResponse(resp);
++            }
++      if (!outDir.endsWith('/'))
++            outDir.append('/');
++
++      const double dpi = req.value(QStringLiteral("dpi")).toDouble(144.0);
++      const bool grayscale = req.contains(QStringLiteral("grayscale"))
++            ? req.value(QStringLiteral("grayscale")).toBool(true)
++            : true;
++      const bool transparent = req.contains(QStringLiteral("transparent"))
++            ? req.value(QStringLiteral("transparent")).toBool(false)
++            : false;
++      const int trim = qBound(-1, req.contains(QStringLiteral("trim"))
++            ? req.value(QStringLiteral("trim")).toInt(-1)
++            : -1, 2000);
++      const bool force = req.contains(QStringLiteral("force"))
++            ? req.value(QStringLiteral("force")).toBool(false)
++            : false;
++      const QString scope = req.value(QStringLiteral("scope")).toString(QStringLiteral("parts")).toLower();
++
++      QJsonArray formatsArr = req.value(QStringLiteral("formats")).toArray();
++      if (formatsArr.isEmpty())
++            formatsArr.push_back(QStringLiteral("png"));
++
++      const bool reserveScore = (scope == QLatin1String("full") || scope == QLatin1String("both"));
++      QJsonArray outFiles;
++      for (const QJsonValue& v : formatsArr) {
++            QString ext = v.toString().trimmed().toLower();
++            if (ext.isEmpty())
++                  continue;
++            if (!ext.startsWith('.'))
++                  ext.prepend('.');
++            if (scope == QLatin1String("parts") || scope == QLatin1String("both"))
++                  outFiles.push_back(QJsonArray{ outDir, ext });
++            if (reserveScore)
++                  outFiles.push_back(QString(outDir + QStringLiteral("Score") + ext));
++            }
++
++      if (outFiles.isEmpty()) {
++            resp["ok"] = false;
++            resp["status"] = 400;
++            resp["error"] = QStringLiteral("No valid output formats specified");
++            return allocDaemonJsonResponse(resp);
++            }
++
++      MScore::noGui = true;
++      converterMode = true;
++      exportScoreParts = false;
++      preferences.setTemporaryPreference(PREF_EXPORT_PNG_RESOLUTION, dpi);
++      preferences.setTemporaryPreference(PREF_EXPORT_PNG_USETRANSPARENCY, transparent);
++      preferences.setTemporaryPreference("export/png/useGrayscale", grayscale);
++      trimMargin = trim;
++      ignoreWarnings = force;
++
++      Score* score = mscore->openScore(inFile, false, false);
++      if (!score) {
++            resp["ok"] = false;
++            resp["status"] = 422;
++            QString errMsg = QStringLiteral("Failed to open or parse score");
++            if (!MScore::lastError.isEmpty())
++                  errMsg += QStringLiteral(": ") + MScore::lastError;
++            resp["error"] = errMsg;
++            return allocDaemonJsonResponse(resp);
++            }
++
++      const int partCount = score->excerpts().size();
++      const QStringList disambiguatedBases = computeExcerptBaseNames(score, reserveScore);
++      QJsonArray partNames;
++      for (const QString& b : disambiguatedBases)
++            partNames.push_back(b);
++      QString title = score->metaTag(QStringLiteral("workTitle"));
++      if (title.isEmpty())
++            title = score->title();
++
++      mscore->setCurrentScore(score);
++      const bool ok = doConvert(score, outFiles, QString());
++      destroyConverterScore(score);
++      mscore->setCurrentScore(nullptr);
++
++      resp["ok"] = ok;
++      resp["status"] = ok ? 200 : 500;
++      resp["title"] = title;
++      resp["part_count"] = partCount;
++      resp["parts"] = partNames;
++      if (!ok) {
++            QString errMsg = QStringLiteral("Score conversion/export failed");
++            if (!MScore::lastError.isEmpty())
++                  errMsg += QStringLiteral(": ") + MScore::lastError;
++            resp["error"] = errMsg;
++            }
++      return allocDaemonJsonResponse(resp);
++      }
++#endif
++
+ //---------------------------------------------------------
+ //   processNonGui
+ //---------------------------------------------------------
+@@ -3820,6 +4063,16 @@ static bool processNonGui(const QStringList& argv)
+       {
+       if (cliSaveOnline)
+             return mscore->saveOnline(argv);
++      if ((exportScoreMedia || exportScoreMeta || exportScoreMp3 || saveScoreParts
++           || exportScorePartsPdf || exportTransposedScore || (converterMode && !processJob))
++          && argv.isEmpty()) {
++            fprintf(stderr, "No input score file specified.\n");
++            return false;
++            }
++      if (needUpdateSource && argv.size() < 2) {
++            fprintf(stderr, "--source-update requires <score> and <newSource> arguments.\n");
++            return false;
++            }
+       if (exportScoreMedia)
+             return mscore->exportAllMediaFiles(argv[0], highlightConfigPath);
+       if (exportScoreMeta)
+@@ -5591,10 +5844,12 @@ PaletteWorkspace* MuseScore::getPaletteWorkspace()
+ //   qmlDockWidgets
+ //---------------------------------------------------------
+ 
++#ifndef Q_OS_WASM
+ std::vector<QmlDockWidget*> MuseScore::qmlDockWidgets()
+       {
+       return { paletteWidget };
+       }
++#endif
+ 
+ //---------------------------------------------------------
+ //   midiNoteReceived
+@@ -6577,6 +6832,7 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+                   cs->update();
+                   }
+             }
++#ifndef Q_OS_WASM
+       else if (cmd == "qml-reload-source") {
+             const QList<QmlDockWidget*> qmlWidgets = findChildren<QmlDockWidget*>();
+ 
+@@ -6591,6 +6847,7 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+                   w->setSource(QUrl(urlString));
+                   }
+             }
++#endif
+ #endif
+       else {
+             if (cv) {
+@@ -7568,6 +7825,8 @@ MuseScoreApplication::CommandLineParseResult MuseScoreApplication::parseCommandL
+       parser.addOption(QCommandLineOption({"O", "dump-midi-out"}, "Dump midi output"));
+       parser.addOption(QCommandLineOption({"o", "export-to"}, "Export to 'file'. Format depends on file's extension", "file"));
+       parser.addOption(QCommandLineOption({"r", "image-resolution"}, "Use with '-o <file>.png'. Set output resolution for image export", "DPI"));
++      parser.addOption(QCommandLineOption(      "grayscale", "Use with '-o <file>.png' or '-j'. Export PNG images as native 8-bit grayscale"));
++      parser.addOption(QCommandLineOption(      "opaque", "Use with '-o <file>.png' or '-j'. Disable PNG background transparency (emit 1-channel color_type=0 with --grayscale)"));
+       parser.addOption(QCommandLineOption({"T", "trim-image"}, "Use with '-o <file>.png' and '-o <file.svg>'. Trim exported image with specified margin (in pixels)", "margin"));
+       parser.addOption(QCommandLineOption({"x", "gui-scaling"}, "Set scaling factor for GUI elements", "factor"));
+       parser.addOption(QCommandLineOption({"D", "monitor-resolution"}, "Specify monitor resolution", "DPI"));
+@@ -7578,6 +7837,7 @@ MuseScoreApplication::CommandLineParseResult MuseScoreApplication::parseCommandL
+       parser.addOption(QCommandLineOption({"R", "revert-settings"}, "Revert to factory settings, but keep default preferences"));
+       parser.addOption(QCommandLineOption({"i", "load-icons"}, "Load icons from INSTALLPATH/icons"));
+       parser.addOption(QCommandLineOption({"j", "job"}, "Process a conversion job", "file"));
++      parser.addOption(QCommandLineOption(      "daemon", "Initialize headless converter runtime and stay alive for job requests"));
+       parser.addOption(QCommandLineOption({"e", "experimental"}, "Enable experimental features"));
+       parser.addOption(QCommandLineOption({"c", "config-folder"}, "Override configuration and settings folder", "dir"));
+       parser.addOption(QCommandLineOption({"t", "test-mode"}, "Set test mode flag for all files")); // this includes --template-mode
+@@ -7641,6 +7901,11 @@ MuseScoreApplication::CommandLineParseResult MuseScoreApplication::parseCommandL
+                   parser.showHelp(EXIT_FAILURE);
+                   }
+             }
++      if (parser.isSet("daemon")) {
++            daemonMode = true;
++            MScore::noGui = true;
++            converterMode = true;
++            }
+       if ((pluginMode = parser.isSet("p"))) {
+             MScore::noGui = true;
+             pluginName = parser.value("p");
+@@ -7663,6 +7928,12 @@ MuseScoreApplication::CommandLineParseResult MuseScoreApplication::parseCommandL
+             else
+                   fprintf(stderr, "PNG resolution value '%s' not recognized, using default setting from preferences instead.\n", qPrintable(temp));
+             }
++      if (parser.isSet("grayscale")) {
++            preferences.setTemporaryPreference("export/png/useGrayscale", true);
++            }
++      if (parser.isSet("opaque")) {
++            preferences.setTemporaryPreference(PREF_EXPORT_PNG_USETRANSPARENCY, false);
++            }
+       if (parser.isSet("T")) {
+             QString temp = parser.value("T");
+             if (temp.isEmpty())
+@@ -7858,6 +8129,9 @@ static void initZitaResources()
+       }
+ 
+ namespace Ms {
++#ifdef Q_OS_WASM
++void initWasmBridge();
++#endif
+ //---------------------------------------------------------
+ //   runApplication
+ //---------------------------------------------------------
+@@ -7916,6 +8190,12 @@ int runApplication(int& argc, char** av)
+ #ifdef Q_OS_MAC
+             // see issue #28706: Hangup in converter mode with MusicXML source
+             qApp->processEvents();
++#endif
++#ifdef Q_OS_WASM
++            if (daemonMode) {
++                  emscripten_exit_with_live_runtime();
++                  return 0;
++                  }
+ #endif
+             const bool ok = processNonGui(cmdLineParseResult.argv);
+             return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+@@ -8246,6 +8526,9 @@ void MuseScore::init(QStringList& argv)
+ 
+       mscore->changeState(mscore->noScore() ? STATE_DISABLED : STATE_NORMAL);
+       mscore->show();
++#ifdef Q_OS_WASM
++      initWasmBridge();
++#endif
+ 
+       if (!restoredSession || files) {
+             showSplashMessage(sc, tr("Loading scores…"));
+@@ -8463,12 +8746,14 @@ bool MuseScore::exportPartsPdfsToJSON(const QString& inFilePath, const QString&
+ //   getQmlEngine
+ //---------------------------------------------------------
+ 
++#ifndef Q_OS_WASM
+ MsQmlEngine* MuseScore::getQmlUiEngine()
+       {
+       if (!_qmlUiEngine)
+             _qmlUiEngine = new MsQmlEngine(this);
+       return _qmlUiEngine;
+       }
++#endif
+ 
+ //---------------------------------------------------------
+ //   getPluginEngine
+@@ -8494,3 +8779,10 @@ void MuseScore::scoreUnrolled(MasterScore * original)
+       setCurrentScoreView(appendScore(score));
+       }
+ } // namespace Ms
++
++#ifdef Q_OS_WASM
++extern "C" EMSCRIPTEN_KEEPALIVE char* ms3_daemon_run_job(const char* reqJsonUtf8)
++      {
++      return Ms::runDaemonJob(reqJsonUtf8);
++      }
++#endif
+diff --git a/mscore/musescore.h b/mscore/musescore.h
+index 122eda6890..5b3d6e7524 100644
+--- a/mscore/musescore.h
++++ b/mscore/musescore.h
+@@ -397,7 +397,9 @@ class MuseScore : public QMainWindow, public MuseScoreCore {
+       QNetworkAccessManager* _networkManager { 0 };
+       QAction* lastCmd                       { 0 };
+       const Shortcut* lastShortcut           { 0 };
++#ifndef Q_OS_WASM
+       QHelpEngine* _helpEngine               { 0 };
++#endif
+       int globalX, globalY;       // current mouse position
+ 
+       QAction* countInAction;
+@@ -655,7 +657,9 @@ class MuseScore : public QMainWindow, public MuseScoreCore {
+       PluginManager* getPluginManager() const     { return pluginManager; }
+       QmlPluginEngine* getPluginEngine();
+ #endif
++#ifndef Q_OS_WASM
+       MsQmlEngine* getQmlUiEngine();
++#endif
+       void writeSessionFile(bool);
+       bool restoreSession(bool);
+       bool splitScreen() const { return _splitScreen; }
+@@ -716,7 +720,9 @@ class MuseScore : public QMainWindow, public MuseScoreCore {
+ 
+       PaletteWorkspace* getPaletteWorkspace();
+       PaletteWidget* getPaletteWidget() { return paletteWidget; }
++#ifndef Q_OS_WASM
+       std::vector<QmlDockWidget*> qmlDockWidgets();
++#endif
+       void changeWorkspace(const QString& name);
+ 
+       void disableCommands(bool val) { inChordEditor = val; }
+@@ -738,7 +744,9 @@ class MuseScore : public QMainWindow, public MuseScoreCore {
+       bool savePdf(const QString& saveName);
+       bool savePdf(Score* cs, const QString& saveName);
+       bool savePdf(QList<Score*> cs, const QString& saveName);
++#ifndef QT_NO_PRINTER
+       bool savePdf(Score* cs, QPrinter& printer);
++#endif
+ 
+ 
+       MasterScore* readScore(const QString& name);
+@@ -898,7 +906,9 @@ class MuseScore : public QMainWindow, public MuseScoreCore {
+       void showLoginDialog();
+       void showUploadScoreDialog();
+       LoginManager* loginManager()     { return _loginManager; }
++#ifndef Q_OS_WASM
+       QHelpEngine*  helpEngine() const { return _helpEngine;   }
++#endif
+ 
+       virtual void updateInspector() override;
+       void updateInstrumentDialog();

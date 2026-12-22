@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>mscz-wasm — Browser Demo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #14161a;
+      --bar: #1d2026;
+      --btn: #272b33;
+      --btn-hover: #2f3540;
+      --btn-hover-border: #4b5563;
+      --disclaimer-bg: #171a20;
+      --border: #2e333d;
+      --text: #e6e8ee;
+      --muted: #9aa3b2;
+      --link: #93c5fd;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f3f4f6;
+      --bar: #e5e7eb;
+      --btn: #ffffff;
+      --btn-hover: #f9fafb;
+      --btn-hover-border: #9ca3af;
+      --disclaimer-bg: #eceef2;
+      --border: #cbd5e1;
+      --text: #111827;
+      --muted: #4b5563;
+      --link: #1d4ed8;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+      min-height: 42px;
+    }
+    .brand {
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      margin-right: 4px;
+    }
+    .sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+    }
+    select, button, label.btn {
+      background: var(--btn);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 4px 10px;
+      font: inherit;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    select:hover, button:hover:not(:disabled), label.btn:hover {
+      border-color: var(--btn-hover-border);
+      background: var(--btn-hover);
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    input[type="file"] { display: none; }
+    .status {
+      color: var(--muted);
+      font-size: 12px;
+      margin-left: 4px;
+    }
+    .spacer { flex: 1; }
+    .links {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .links a {
+      color: var(--link);
+      text-decoration: none;
+    }
+    .links a:hover { text-decoration: underline; }
+    .disclaimer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      padding: 3px 12px;
+      background: var(--disclaimer-bg);
+      border-bottom: 1px solid var(--border);
+    }
+    .disclaimer.hidden { display: none; }
+    .disclaimer-close {
+      background: transparent;
+      border: 0;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1;
+      padding: 0 4px;
+      cursor: pointer;
+    }
+    .disclaimer-close:hover { color: var(--text); background: transparent; }
+    main {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+    }
+    iframe {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+      background: var(--bg);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">mscz-wasm</span>
+    <div class="sep"></div>
+
+    <label for="versionSelect" style="color: var(--muted);">Engine:</label>
+    <select id="versionSelect" title="Select MuseScore Wasm version"></select>
+
+    <button id="sampleBtn" type="button" disabled title="Load bundled multi-part test score">Load Sample</button>
+    <label class="btn" title="Open a local .mscz or .mscx file in your browser (stays 100% client-side)">
+      Open .mscz…
+      <input id="fileInput" type="file" accept=".mscz,.mscx,.xml,.musicxml,.mxl,.mid,.midi" />
+    </label>
+    <button id="saveBtn" class="primary" type="button" disabled title="Download the current score as .mscz">Save .mscz</button>
+    <button id="themeBtn" type="button" title="Toggle light/dark UI theme">Theme: Light</button>
+
+    <span id="status" class="status">Loading…</span>
+    <div class="spacer"></div>
+
+    <div class="links">
+      <a id="noticesLink" href="./3.6.2/THIRD_PARTY_NOTICES.txt" target="_blank" rel="noopener">Licenses</a>
+      <a id="repoLink" href="https://github.com/asedeno/mscz-wasm" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <div id="disclaimer" class="disclaimer">
+    <span>Unofficial, client-side WebAssembly demo — runs 100% in your browser. Not affiliated with or endorsed by Muse Group or MuseScore.</span>
+    <button id="disclaimerClose" class="disclaimer-close" type="button" aria-label="Dismiss disclaimer" title="Dismiss">&times;</button>
+  </div>
+
+  <main>
+    <iframe id="editorFrame" allow="clipboard-read; clipboard-write" allowfullscreen></iframe>
+  </main>
+
+  <script>
+    const versionSelect = document.getElementById('versionSelect');
+    const sampleBtn = document.getElementById('sampleBtn');
+    const fileInput = document.getElementById('fileInput');
+    const saveBtn = document.getElementById('saveBtn');
+    const themeBtn = document.getElementById('themeBtn');
+    const statusEl = document.getElementById('status');
+    const noticesLink = document.getElementById('noticesLink');
+    const disclaimerEl = document.getElementById('disclaimer');
+    const disclaimerClose = document.getElementById('disclaimerClose');
+    const frame = document.getElementById('editorFrame');
+
+    try {
+      if (localStorage.getItem('mscz-wasm:disclaimer-dismissed') === '1') {
+        disclaimerEl.classList.add('hidden');
+      }
+    } catch (_) {}
+    disclaimerClose.addEventListener('click', () => {
+      disclaimerEl.classList.add('hidden');
+      try { localStorage.setItem('mscz-wasm:disclaimer-dismissed', '1'); } catch (_) {}
+    });
+
+    let currentVersion = null;
+    let currentTheme = 'light';
+    try {
+      const savedTheme = localStorage.getItem('mscz-wasm:theme');
+      const paramTheme = new URLSearchParams(window.location.search).get('theme');
+      if (paramTheme === 'dark' || paramTheme === 'light') {
+        currentTheme = paramTheme;
+      } else if (savedTheme === 'dark' || savedTheme === 'light') {
+        currentTheme = savedTheme;
+      }
+    } catch (_) {}
+    document.documentElement.dataset.theme = currentTheme;
+    themeBtn.textContent = currentTheme === 'dark' ? 'Theme: Dark' : 'Theme: Light';
+    let currentFilename = 'score.mscz';
+    let readyPoll = null;
+    let versionsMeta = {};
+    let cacheBust = new URLSearchParams(window.location.search).get('cb') || '';
+
+    function setStatus(msg) {
+      statusEl.textContent = msg;
+    }
+
+    function isMs3(ver) {
+      return String(ver || '').startsWith('3.');
+    }
+
+    function editorUrlFor(ver) {
+      const cb = cacheBust ? `&cb=${encodeURIComponent(cacheBust)}` : '';
+      return isMs3(ver)
+        ? `./${ver}/index.html?embed=1&theme=${encodeURIComponent(currentTheme)}${cb}`
+        : `./${ver}/viewer.html?theme=${encodeURIComponent(currentTheme)}${cb}`;
+    }
+
+    function sampleFor(ver) {
+      return isMs3(ver)
+        ? { url: './fixtures/MuseScore_3.6.2.mscz', name: 'MuseScore_3.6.2.mscz' }
+        : { url: './fixtures/MuseScore_4.5.2.mscz', name: 'MuseScore_4.5.2.mscz' };
+    }
+
+    function getEngineReady() {
+      try {
+        const w = frame.contentWindow;
+        if (!w) return false;
+        if (isMs3(currentVersion)) {
+          return Boolean(w.ms3 && w.ms3.isReady && w.ms3.isReady());
+        }
+        return Boolean(
+          (w.muapi && (typeof w.muapi.loadScoreData === 'function' || typeof w.muapi.load === 'function')) ||
+          (w.Module && typeof w.Module._load === 'function')
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function loadBytesIntoEditor(bytes, filename) {
+      const w = frame.contentWindow;
+      if (!w) throw new Error('Editor iframe not loaded');
+      currentFilename = filename || 'score.mscz';
+      if (isMs3(currentVersion)) {
+        const res = await w.ms3.loadMscz(bytes, currentFilename);
+        if (!res || !res.ok) throw new Error((res && res.error) || 'loadMscz failed');
+        return;
+      }
+      if (w.muapi && typeof w.muapi.loadScoreData === 'function') {
+        w.muapi.loadScoreData(bytes);
+        return;
+      }
+      if (w.muapi && typeof w.muapi.load === 'function') {
+        w.muapi.load(bytes);
+        return;
+      }
+      if (w.Module && typeof w.Module.ccall === 'function') {
+        w.Module.ccall('load', null, ['array', 'number'], [bytes, bytes.length]);
+        return;
+      }
+      throw new Error('No supported load API found in editor iframe');
+    }
+
+    async function saveBytesFromEditor() {
+      const w = frame.contentWindow;
+      if (!w) throw new Error('Editor iframe not loaded');
+      if (isMs3(currentVersion)) {
+        const res = await w.ms3.saveMscz();
+        if (!res || !res.ok || !res.data) throw new Error((res && res.error) || 'saveMscz failed');
+        return { bytes: new Uint8Array(res.data), filename: res.filename || currentFilename };
+      }
+      if (w.muapi && typeof w.muapi.saveScoreData === 'function') {
+        const data = await w.muapi.saveScoreData(20000);
+        return { bytes: new Uint8Array(data), filename: currentFilename };
+      }
+      if (w.Module && typeof w.Module._save === 'function') {
+        const bytes = await new Promise((resolve, reject) => {
+          const prev = w.muapi && w.muapi.onProjectSaved;
+          const timer = setTimeout(() => {
+            if (w.muapi) w.muapi.onProjectSaved = prev;
+            reject(new Error('Timed out waiting for save'));
+          }, 20000);
+          if (w.muapi) {
+            w.muapi.onProjectSaved = (data) => {
+              clearTimeout(timer);
+              w.muapi.onProjectSaved = prev;
+              resolve(new Uint8Array(data));
+            };
+          }
+          w.Module._save();
+        });
+        return { bytes, filename: currentFilename };
+      }
+      throw new Error('No supported save API found in editor iframe');
+    }
+
+    function launchVersion(ver) {
+      if (readyPoll) clearInterval(readyPoll);
+      currentVersion = ver;
+      sampleBtn.disabled = true;
+      saveBtn.disabled = true;
+      noticesLink.href = `./${ver}/THIRD_PARTY_NOTICES.txt`;
+
+      const url = new URL(window.location.href);
+      url.searchParams.set('v', ver);
+      window.history.replaceState(null, '', url.toString());
+
+      setStatus(`Loading ${ver}…`);
+      frame.src = editorUrlFor(ver);
+
+      const started = Date.now();
+      readyPoll = setInterval(() => {
+        if (getEngineReady()) {
+          clearInterval(readyPoll);
+          readyPoll = null;
+          sampleBtn.disabled = false;
+          saveBtn.disabled = false;
+          setStatus(`Ready (${ver})`);
+        } else if (Date.now() - started > 90000) {
+          clearInterval(readyPoll);
+          readyPoll = null;
+          setStatus(`Timed out loading ${ver}`);
+        }
+      }, 250);
+    }
+
+    versionSelect.addEventListener('change', () => launchVersion(versionSelect.value));
+
+    themeBtn.addEventListener('click', () => {
+      currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = currentTheme;
+      themeBtn.textContent = currentTheme === 'dark' ? 'Theme: Dark' : 'Theme: Light';
+      try { localStorage.setItem('mscz-wasm:theme', currentTheme); } catch (_) {}
+      try {
+        frame.contentWindow?.postMessage({ type: 'mscz:setTheme', theme: currentTheme }, '*');
+      } catch (_) {}
+    });
+
+    window.addEventListener('message', (ev) => {
+      if (ev.data && ev.data.type === 'mscz:toggleFullscreen') {
+        if (document.fullscreenElement) {
+          if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock();
+          document.exitFullscreen().catch(() => {});
+        } else if (document.documentElement && document.documentElement.requestFullscreen) {
+          document.documentElement.requestFullscreen().then(() => {
+            if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
+          }).catch(() => {});
+        }
+      }
+    });
+
+    sampleBtn.addEventListener('click', async () => {
+      const sample = sampleFor(currentVersion);
+      setStatus(`Loading ${sample.name}…`);
+      try {
+        const resp = await fetch(sample.url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        await loadBytesIntoEditor(bytes, sample.name);
+        setStatus(`Loaded ${sample.name}`);
+      } catch (err) {
+        setStatus(`Load failed: ${err.message}`);
+      }
+    });
+
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = '';
+      if (!file) return;
+      setStatus(`Opening ${file.name}…`);
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await loadBytesIntoEditor(bytes, file.name);
+        setStatus(`Opened ${file.name}`);
+      } catch (err) {
+        setStatus(`Open failed: ${err.message}`);
+      }
+    });
+
+    saveBtn.addEventListener('click', async () => {
+      setStatus('Saving…');
+      try {
+        const { bytes, filename } = await saveBytesFromEditor();
+        const blob = new Blob([bytes], { type: 'application/x-musescore' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename.endsWith('.mscz') ? filename : `${filename}.mscz`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        setStatus(`Downloaded ${a.download} (${bytes.byteLength.toLocaleString()} B)`);
+      } catch (err) {
+        setStatus(`Save failed: ${err.message}`);
+      }
+    });
+
+    (async () => {
+      let versions = ['3.6.2', '4.5.2', '4.7.8'];
+      try {
+        const resp = await fetch(`./versions.json?t=${Date.now()}`, { cache: 'no-cache' });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (!cacheBust && data && data.release) {
+            cacheBust = String(data.release);
+          }
+          if (data && data.versions && Object.keys(data.versions).length > 0) {
+            versionsMeta = data.versions;
+            versions = Object.keys(data.versions).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+          }
+        }
+      } catch (_) {}
+
+      for (const v of versions) {
+        const opt = document.createElement('option');
+        opt.value = v;
+        opt.textContent = v;
+        versionSelect.appendChild(opt);
+      }
+
+      const requested = new URLSearchParams(window.location.search).get('v');
+      const initial = requested && versions.includes(requested) ? requested : versions[versions.length - 1];
+      versionSelect.value = initial;
+      launchVersion(initial);
+    })();
+  </script>
+</body>
+</html>

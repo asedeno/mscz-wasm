@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff -ruN a/mkspecs/features/wasm/wasm.prf b/mkspecs/features/wasm/wasm.prf
+--- a/mkspecs/features/wasm/wasm.prf	2024-07-23 06:25:47.000000000 -0400
++++ b/mkspecs/features/wasm/wasm.prf	2026-12-20 22:45:04.379045579 -0500
+@@ -8,6 +8,7 @@
+ 
+     qtConfig(thread) {
+ 
++        EMCC_THREAD_FLAGS += -s USE_PTHREADS=1
+         EMCC_THREAD_LFLAGS += -s USE_PTHREADS=1
+ 
+         # Create worker threads at startup. This is supposed to be an optimization,
+@@ -25,21 +26,18 @@
+ 
+      qtConfig(thread) | !isEmpty(QMAKE_WASM_TOTAL_MEMORY) {
+ 
+-            # Hardcode wasm memory size. Emscripten does not currently support memory growth
+-            # (ALLOW_MEMORY_GROWTH) in pthreads mode, and requires specifying the memory size
+-            # at build time. Further, browsers limit the maximum initial memory size to 1GB.
+-            # QMAKE_WASM_TOTAL_MEMORY must be a multiple of 64KB
++            # Hardcode wasm memory size.
+             TOTAL_MEMORY = 1GB
+             !isEmpty(QMAKE_WASM_TOTAL_MEMORY) {
+                 TOTAL_MEMORY = $$QMAKE_WASM_TOTAL_MEMORY
+             }
+-            message("Setting TOTAL_MEMORY to" $$TOTAL_MEMORY)
+-            EMCC_THREAD_LFLAGS += -s TOTAL_MEMORY=$$TOTAL_MEMORY
++            message("Setting INITIAL_MEMORY to" $$TOTAL_MEMORY)
++            EMCC_THREAD_LFLAGS += -s INITIAL_MEMORY=$$TOTAL_MEMORY
+     }
+     QMAKE_LFLAGS       += $$EMCC_THREAD_LFLAGS
+     QMAKE_LFLAGS_DEBUG += $$EMCC_THREAD_LFLAGS
+-    QMAKE_CFLAGS += $$EMCC_THREAD_LFLAGS
+-    QMAKE_CXXFLAGS += $$EMCC_THREAD_LFLAGS
++    QMAKE_CFLAGS       += $$EMCC_THREAD_FLAGS
++    QMAKE_CXXFLAGS     += $$EMCC_THREAD_FLAGS
+ }
+ 
+ # Create js and wasm files for applications
+@@ -60,46 +58,7 @@
+         js_file.path += ./
+     INSTALLS += js_file
+ 
+-    # Copy hosting html and javascript to the application build directory.
+-    exists($$[QT_INSTALL_PLUGINS]/platforms/wasm_shell.html) {
+-        # don't pass this until it's installed somewhere
+-        # otherwise makespec test fails during qt configure
+-        WASM_PLUGIN_PATH = $$[QT_INSTALL_PLUGINS]/platforms
+-    } else {
+-        ## internal build. not installed
+-        WASM_PLUGIN_PATH = $$PWD/../../../src/plugins/platforms/wasm
+-    }
+-
+-    # Copy/Generate main .html file (e.g. myapp.html) from the webassembly_shell.html by
+-    # replacing the app name placeholder with the actual app name.
+-    apphtml.name = application main html file
+-    apphtml.output = $$DESTDIR/$$TARGET_HTML
+-    apphtml.commands = $$QMAKE_STREAM_EDITOR -e s/@APPNAME@/$$TARGET_BASE/g $$WASM_PLUGIN_PATH/wasm_shell.html > $$DESTDIR/$$TARGET_HTML
+-    apphtml.input = $$WASM_PLUGIN_PATH/wasm_shell.html
+-    apphtml.depends = $$apphtml.input
+-    QMAKE_EXTRA_COMPILERS += apphtml
+-
+-    appjs.name = application qtloader.js
+-    appjs.output = $$DESTDIR/qtloader.js
+-    appjs.commands = $$QMAKE_COPY $$shell_path($$WASM_PLUGIN_PATH/qtloader.js) $$shell_path($$DESTDIR)
+-    appjs.input = $$WASM_PLUGIN_PATH/qtloader.js
+-    appjs.depends = $$appjs.input
+-    QMAKE_EXTRA_COMPILERS += appjs
+-
+-    appsvg.name = application qtlogo.svg
+-    appsvg.output = $$DESTDIR/qtlogo.svg
+-    appsvg.commands = $$QMAKE_COPY $$shell_path($$WASM_PLUGIN_PATH/qtlogo.svg) $$shell_path($$DESTDIR)
+-    appsvg.input = $$WASM_PLUGIN_PATH/qtlogo.svg
+-    appsvg.depends = $$appsvg.input
+-    QMAKE_EXTRA_COMPILERS += appsvg
+-
+-    QMAKE_EXTRA_TARGETS += apphtml appjs appsvg
+-    POST_TARGETDEPS += apphtml appjs appsvg
+-
+-    # Add manual target to make "make -B shellfiles" work.
+-    shellfiles.target = shellfiles
+-    shellfiles.depends = apphtml appjs appsvg
+-    QMAKE_EXTRA_TARGETS += shellfiles
++    # GPL-3 official wasm QPA shell files removed; apps supply their own HTML/JS shell.
+ 
+     # emscripten ports are linked into the main module (this app), not the Qt
+     # libs which reference them
+diff -ruN a/mkspecs/wasm-emscripten/qmake.conf b/mkspecs/wasm-emscripten/qmake.conf
+--- a/mkspecs/wasm-emscripten/qmake.conf	2024-07-23 06:25:47.000000000 -0400
++++ b/mkspecs/wasm-emscripten/qmake.conf	2026-12-20 22:45:04.371045948 -0500
+@@ -34,12 +34,9 @@
+ 
+ EMCC_COMMON_LFLAGS += \
+     -s WASM=1 \
+-    -s FULL_ES2=1 \
+-    -s FULL_ES3=1 \
+-    -s USE_WEBGL2=1 \
+-    -s EXIT_RUNTIME=1 \
++    -s EXIT_RUNTIME=0 \
+     -s ERROR_ON_UNDEFINED_SYMBOLS=1 \
+-    -s EXTRA_EXPORTED_RUNTIME_METHODS=[\"UTF16ToString\",\"stringToUTF16\"] \
++    -s EXPORTED_RUNTIME_METHODS=[\"UTF16ToString\",\"stringToUTF16\",\"UTF8ToString\",\"HEAPU8\"] \
+     --bind \
+     -s FETCH=1
+ 
+diff -ruN a/src/corelib/io/io.pri b/src/corelib/io/io.pri
+--- a/src/corelib/io/io.pri	2024-07-23 06:25:47.000000000 -0400
++++ b/src/corelib/io/io.pri	2026-12-20 22:45:04.399044656 -0500
+@@ -136,7 +136,7 @@
+     } else: darwin:!nacl {
+         SOURCES += io/qsettings_mac.cpp
+     }
+-    wasm : SOURCES += io/qsettings_wasm.cpp
++    # Use synchronous MEMFS QConfFileSettingsPrivate instead of async IDB qsettings_wasm.cpp
+ }
+ 
+ win32 {
+diff -ruN a/src/corelib/io/qsettings.cpp b/src/corelib/io/qsettings.cpp
+--- a/src/corelib/io/qsettings.cpp	2024-07-23 06:25:47.000000000 -0400
++++ b/src/corelib/io/qsettings.cpp	2026-12-20 22:45:04.407044287 -0500
+@@ -291,7 +291,7 @@
+ 
+ // see also qsettings_win.cpp, qsettings_winrt.cpp and qsettings_mac.cpp
+ 
+-#if !defined(Q_OS_WIN) && !defined(Q_OS_MAC) && !defined(Q_OS_WASM)
++#if !defined(Q_OS_WIN) && !defined(Q_OS_MAC)
+ QSettingsPrivate *QSettingsPrivate::create(QSettings::Format format, QSettings::Scope scope,
+                                            const QString &organization, const QString &application)
+ {
+@@ -1182,9 +1182,7 @@
+         confFiles.append(QConfFile::fromName(systemPath.path + orgFile, false));
+     }
+ 
+-#ifndef Q_OS_WASM // wasm needs to delay access until after file sync
+     initAccess();
+-#endif
+ }
+ 
+ QConfFileSettingsPrivate::QConfFileSettingsPrivate(const QString &fileName,
+diff -ruN a/src/corelib/kernel/qeventloop.cpp b/src/corelib/kernel/qeventloop.cpp
+--- a/src/corelib/kernel/qeventloop.cpp	2024-07-23 06:25:47.000000000 -0400
++++ b/src/corelib/kernel/qeventloop.cpp	2026-12-20 22:45:04.391045025 -0500
+@@ -222,11 +222,8 @@
+     if (app && app->thread() == thread())
+         QCoreApplication::removePostedEvents(app, QEvent::Quit);
+ 
+-#ifdef Q_OS_WASM
+-    // Partial support for nested event loops: Make the runtime throw a JavaSrcript
+-    // exception, which returns control to the browser while preserving the C++ stack.
+-    // Event processing then continues as normal. The sleep call below never returns.
+-    // QTBUG-70185
++#if defined(Q_OS_WASM) && defined(QT_WASM_SIMULATE_INFINITE_LOOP)
++    // Legacy pre-Asyncify/JSPI workaround (disabled when event dispatcher suspends cleanly)
+     if (threadData->loopLevel > 1)
+         emscripten_sleep(1);
+ #endif
+@@ -294,9 +291,8 @@
+     d->exit.storeRelease(true);
+     threadData->eventDispatcher.loadRelaxed()->interrupt();
+ 
+-#ifdef Q_OS_WASM
+-    // QEventLoop::exec() never returns in emscripten. We implement approximate behavior here.
+-    // QTBUG-70185
++#if defined(Q_OS_WASM) && defined(QT_WASM_SIMULATE_INFINITE_LOOP)
++    // QEventLoop::exec() never returns in legacy non-Asyncify emscripten.
+     if (threadData->loopLevel == 1) {
+ #if QT_CONFIG(thread)
+     if (emscripten_is_main_browser_thread())
+diff -ruN a/src/plugins/platforms/platforms.pro b/src/plugins/platforms/platforms.pro
+--- a/src/plugins/platforms/platforms.pro	2024-07-23 06:25:47.000000000 -0400
++++ b/src/plugins/platforms/platforms.pro	2026-12-20 22:45:04.383045395 -0500
+@@ -3,9 +3,9 @@
+ 
+ android:!android-embedded: SUBDIRS += android
+ 
+-!wasm:!android: SUBDIRS += minimal
++!android: SUBDIRS += minimal
+ 
+-!wasm:!android:qtConfig(freetype): SUBDIRS += offscreen
++!android:qtConfig(freetype): SUBDIRS += offscreen
+ 
+ qtConfig(xcb) {
+     SUBDIRS += xcb
+@@ -46,6 +46,6 @@
+     SUBDIRS += haiku
+ }
+ 
+-wasm: SUBDIRS += wasm
++# GPL-3 wasm QPA removed; clean-room GPL-2 canvas2d QPA built separately
+ 
+ qtConfig(integrityfb): SUBDIRS += integrity

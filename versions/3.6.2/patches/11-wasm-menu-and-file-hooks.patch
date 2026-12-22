@@ -1,0 +1,385 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/fotomode.cpp b/mscore/fotomode.cpp
+index 7811ea2389..babb810f42 100644
+--- a/mscore/fotomode.cpp
++++ b/mscore/fotomode.cpp
+@@ -22,6 +22,9 @@
+ #include "svggenerator.h"
+ #include "inspector/inspector.h"
+ #include "fotomode.h"
++#ifdef Q_OS_WASM
++#include <emscripten.h>
++#endif
+ 
+ namespace Ms {
+ 
+@@ -314,9 +317,11 @@ void ScoreView::fotoContextPopup(QContextMenuEvent* ev)
+ 
+       a = getAction("copy");
+       popup->addAction(a);
++#ifndef Q_OS_WASM
+       a = new QAction(tr("Copy with Link to Score"), this);
+       a->setData("copy-link");
+       popup->addAction(a);
++#endif
+ 
+       popup->addSeparator();
+       a = popup->addAction(tr("Resolution (%1 DPI)…").arg(preferences.getDouble(PREF_EXPORT_PNG_RESOLUTION)));
+@@ -446,6 +451,29 @@ void ScoreView::fotoModeCopy(bool includeLink)
+       QRectF r(_foto->canvasBoundingRect());
+ 
+       QImage printer(getRectImage(r, convDpi, transparent, /* printMode */ true));
++#ifdef Q_OS_WASM
++      Q_UNUSED(includeLink);
++      QByteArray imageData;
++      QBuffer buffer(&imageData);
++      buffer.open(QIODevice::WriteOnly);
++      printer.save(&buffer, "PNG");
++      buffer.close();
++      if (!imageData.isEmpty()) {
++            EM_ASM({
++                  if (typeof navigator === 'undefined' || !navigator.clipboard ||
++                      typeof navigator.clipboard.write !== 'function' ||
++                      typeof ClipboardItem === 'undefined') {
++                        console.warn('[ms3] Clipboard image write unavailable in this browser/context');
++                        return;
++                  }
++                  const bytes = new Uint8Array(HEAPU8.buffer, $0, $1).slice();
++                  const blob = new Blob([bytes], { type: 'image/png' });
++                  navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
++                        .catch((e) => console.error('[ms3] foto copy failed:', e));
++            }, imageData.constData(), imageData.size());
++            }
++      return;
++#endif
+       QApplication::clipboard()->clear();
+ 
+       if (includeLink) {
+@@ -489,6 +517,44 @@ bool ScoreView::fotoRectHit(const QPoint& pos)
+ 
+ bool ScoreView::saveFotoAs(bool printMode, const QRectF& r)
+       {
++#ifdef Q_OS_WASM
++      bool transparent = preferences.getBool(PREF_EXPORT_PNG_USETRANSPARENCY);
++      double convDpi   = preferences.getDouble(PREF_EXPORT_PNG_RESOLUTION);
++      QImage printer(getRectImage(r, convDpi, transparent, printMode));
++      QByteArray imageData;
++      QBuffer buffer(&imageData);
++      buffer.open(QIODevice::WriteOnly);
++      if (!printer.save(&buffer, "PNG") || imageData.isEmpty())
++            return false;
++      buffer.close();
++      QString base = _score ? _score->masterScore()->title().trimmed() : QString();
++      if (base.isEmpty())
++            base = "capture";
++      for (QChar& c : base) {
++            if (QString("/\\:*?\"<>|").contains(c))
++                  c = '_';
++            }
++      QByteArray fnUtf8 = (base + ".png").toUtf8();
++      EM_ASM({
++            if (typeof window === 'undefined') return;
++            const bytes = new Uint8Array(HEAPU8.buffer, $0, $1).slice();
++            const filename = UTF8ToString($2);
++            const onSaveImage = (window.ms3 && window.ms3.onSaveImage) ||
++                  (window.MS3_CONFIG && window.MS3_CONFIG.onSaveImage);
++            if (typeof onSaveImage === 'function') {
++                  onSaveImage({ ok: true, filename, mimeType: 'image/png', data: bytes });
++                  return;
++            }
++            if (typeof document === 'undefined') return;
++            const blob = new Blob([bytes], { type: 'image/png' });
++            const a = document.createElement('a');
++            a.href = URL.createObjectURL(blob);
++            a.download = filename;
++            a.click();
++            setTimeout(() => URL.revokeObjectURL(a.href), 5000);
++      }, imageData.constData(), imageData.size(), fnUtf8.constData());
++      return true;
++#else
+       QStringList fl;
+       fl.append(tr("PNG Bitmap Graphic") + " (*.png)");
+       fl.append(tr("PDF File") + " (*.pdf)");
+@@ -578,6 +644,7 @@ bool ScoreView::saveFotoAs(bool printMode, const QRectF& r)
+             qDebug("unknown extension <%s>", qPrintable(ext));
+       MScore::pixelRatio = pr;
+       return true;
++#endif
+       }
+ 
+ //---------------------------------------------------------
+diff --git a/mscore/musescore.cpp b/mscore/musescore.cpp
+index 0f3e5a9609..2a9e58983c 100644
+--- a/mscore/musescore.cpp
++++ b/mscore/musescore.cpp
+@@ -1313,11 +1313,20 @@ MuseScore::MuseScore()
+       fotoTools = addToolBar("");
+       fotoTools->setObjectName("foto-tools");
+       fotoTools->addWidget(new AccessibleToolButton(fotoTools, getAction("fotomode")));
++#ifdef Q_OS_WASM
++      // Default Image Capture to opaque white background so copied PNGs remain legible in dark-mode apps.
++      preferences.setPreference(PREF_EXPORT_PNG_USETRANSPARENCY, false);
++#endif
+ 
+       //-------------------------------
+       //    Feedback Tool Bar
+       //-------------------------------
+ 
++#ifdef Q_OS_WASM
++      feedbackTools = new QToolBar(this);
++      feedbackTools->setObjectName("feedback-tools");
++      feedbackTools->hide();
++#else
+       {
+       feedbackTools = addToolBar("");
+       feedbackTools->setObjectName("feedback-tools");
+@@ -1333,6 +1342,7 @@ MuseScore::MuseScore()
+       feedbackButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+       feedbackTools->addWidget(feedbackButton);
+       }
++#endif
+ 
+       addToolBarBreak();
+ 
+@@ -1381,20 +1391,27 @@ MuseScore::MuseScore()
+       menuFile = mb->addMenu("");
+       menuFile->setObjectName("File");
+ 
++#ifndef Q_OS_WASM
+       a = getAction("startcenter");
+       a->setCheckable(true);
+       menuFile->addAction(a);
++#endif
+       menuFile->addAction(getAction("file-new"));
+       menuFile->addAction(getAction("file-open"));
+ 
++#ifndef Q_OS_WASM
+       openRecent = menuFile->addMenu("");
+ 
+       connect(openRecent, SIGNAL(aboutToShow()), SLOT(openRecentMenu()));
+       connect(openRecent, SIGNAL(triggered(QAction*)), SLOT(selectScore(QAction*)));
++#else
++      openRecent = new QMenu(this);
++#endif
+ 
+       menuFile->addSeparator();
+       menuFile->addAction(getAction("file-close"));
+       menuFile->addAction(getAction("file-save"));
++#ifndef Q_OS_WASM
+       menuFile->addAction(getAction("file-save-as"));
+       menuFile->addAction(getAction("file-save-a-copy"));
+       menuFile->addAction(getAction("file-save-selection"));
+@@ -1403,6 +1420,7 @@ MuseScore::MuseScore()
+       menuFile->addSeparator();
+       menuFile->addAction(getAction("file-import-pdf"));
+       menuFile->addAction(getAction("file-export"));
++#endif
+ 
+       menuFile->addSeparator();
+       menuFile->addAction(getAction("edit-info"));
+@@ -1414,11 +1432,13 @@ MuseScore::MuseScore()
+             menuFile->addAction(getAction("layer"));
+             menuFile->addAction(getAction("media"));
+       }
++#ifndef Q_OS_WASM
+       menuFile->addSeparator();
+       menuFile->addAction(getAction("print"));
+ #ifndef Q_OS_MAC // On Mac, the Quit option is already in the "MuseScore" menu
+       menuFile->addSeparator();
+       menuFile->addAction(getAction("quit"));
++#endif
+ #endif
+ 
+       //---------------------
+@@ -1557,11 +1577,13 @@ MuseScore::MuseScore()
+       connect(entryTools, SIGNAL(visibilityChanged(bool)), a, SLOT(setChecked(bool)));
+       menuToolbars->addAction(a);
+ 
++#ifndef Q_OS_WASM
+       a = getAction("toggle-feedback");
+       a->setCheckable(true);
+       a->setChecked(feedbackTools->isVisible());
+       connect(feedbackTools, SIGNAL(visibilityChanged(bool)), a, SLOT(setChecked(bool)));
+       menuToolbars->addAction(a);
++#endif
+ 
+       a = getAction("toggle-workspaces-toolbar");
+       a->setCheckable(true);
+@@ -1741,9 +1763,11 @@ MuseScore::MuseScore()
+       if (enableExperimental)
+             menuFormat->addAction(getAction("edit-harmony"));
+ 
++#ifndef Q_OS_WASM
+       menuFormat->addSeparator();
+       menuFormat->addAction(getAction("load-style"));
+       menuFormat->addAction(getAction("save-style"));
++#endif
+ 
+       //---------------------
+       //    Menu Tools
+@@ -1868,17 +1892,21 @@ MuseScore::MuseScore()
+       onlineHandbookAction = new QAction("", 0);
+       connect(onlineHandbookAction, SIGNAL(triggered()), this, SLOT(helpBrowser1()));
+       onlineHandbookAction->setMenuRole(QAction::NoRole);
++#ifndef Q_OS_WASM
+       menuHelp->addAction(onlineHandbookAction);
+       Workspace::addActionAndString(onlineHandbookAction, "online-handbook");
++#endif
+ 
+       menuTours = new QMenu();
+       a = getAction("show-tours");
+       a->setChecked(preferences.getBool(PREF_UI_APP_STARTUP_SHOWTOURS));
+       menuTours->addAction(a);
+       menuTours->addAction(getAction("reset-tours"));
++#ifndef Q_OS_WASM
+       menuHelp->addMenu(menuTours);
+ 
+       menuHelp->addSeparator();
++#endif
+ 
+       aboutAction = new QAction("", 0);
+ 
+@@ -1909,35 +1937,45 @@ MuseScore::MuseScore()
+       Workspace::addActionAndString(checkForUpdateAction, "check-update");
+ #endif
+ #endif
++#ifndef Q_OS_WASM
+       menuHelp->addSeparator();
++#endif
+ 
+       askForHelpAction = new QAction("", 0);
+       connect(askForHelpAction, SIGNAL(triggered()), this, SLOT(askForHelp()));
+       askForHelpAction->setMenuRole(QAction::NoRole);
++#ifndef Q_OS_WASM
+       menuHelp->addAction(askForHelpAction);
+       Workspace::addActionAndString(askForHelpAction, "ask-help");
++#endif
+ 
+       reportBugAction = new QAction("", 0);
+       connect(reportBugAction, &QAction::triggered, this, [this]{ reportBug("menu"); });
+       reportBugAction->setMenuRole(QAction::NoRole);
++#ifndef Q_OS_WASM
+       menuHelp->addAction(reportBugAction);
+       Workspace::addActionAndString(reportBugAction, "report-bug");
++#endif
+ 
+       leaveFeedbackAction = new QAction("", 0);
+       connect(leaveFeedbackAction, &QAction::triggered, this, [this]{ leaveFeedback("menu"); });
+       leaveFeedbackAction->setMenuRole(QAction::NoRole);
++#ifndef Q_OS_WASM
+       menuHelp->addAction(leaveFeedbackAction);
+       Workspace::addActionAndString(leaveFeedbackAction, "leave-feedback");
+ 
+       menuHelp->addSeparator();
+       menuHelp->addAction(getAction("resource-manager"));
+       menuHelp->addSeparator();
++#endif
+ 
+       revertToFactoryAction = new QAction("", 0);
+       connect(revertToFactoryAction, SIGNAL(triggered()), this, SLOT(resetAndRestart()));
+       revertToFactoryAction->setMenuRole(QAction::NoRole);
++#ifndef Q_OS_WASM
+       menuHelp->addAction(revertToFactoryAction);
+       Workspace::addActionAndString(revertToFactoryAction, "revert-factory");
++#endif
+ 
+       Workspace::addRemainingFromMenuBar(mb);
+ 
+@@ -6492,12 +6530,57 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+             showKeyEditor();
+       else if (cmd == "file-new")
+             newFile();
+-      else if (cmd == "file-open")
++      else if (cmd == "file-open") {
++#ifdef Q_OS_WASM
++            EM_ASM({
++                  if (typeof window === 'undefined' || typeof document === 'undefined') return;
++                  if (window.ms3 && typeof window.ms3.onOpen === 'function') {
++                        window.ms3.onOpen();
++                        return;
++                  }
++                  const input = document.createElement('input');
++                  input.type = 'file';
++                  input.accept = '.mscz,.mscx,.xml,.musicxml,.mxl,.mid,.midi';
++                  input.onchange = async () => {
++                        const file = input.files && input.files[0];
++                        if (!file || !window.ms3 || typeof window.ms3.loadMscz !== 'function') return;
++                        try {
++                              const buf = await file.arrayBuffer();
++                              await window.ms3.loadMscz(new Uint8Array(buf), file.name);
++                        } catch (e) { console.error('[ms3] file-open failed:', e); }
++                  };
++                  input.click();
++            });
++#else
+             openFiles();
++#endif
++            }
+       else if (cmd == "file-close")
+             closeScore(cs);
+-      else if (cmd == "file-save")
++      else if (cmd == "file-save") {
++#ifdef Q_OS_WASM
++            EM_ASM({
++                  if (typeof window === 'undefined' || !window.ms3 || typeof window.ms3.saveMscz !== 'function') return;
++                  window.ms3.saveMscz().then((res) => {
++                        if (!res || !res.ok || !res.data) return;
++                        const onSave = (window.ms3 && window.ms3.onSave) || (window.MS3_CONFIG && window.MS3_CONFIG.onSave);
++                        if (typeof onSave === 'function') {
++                              onSave(res);
++                              return;
++                        }
++                        if (typeof document === 'undefined') return;
++                        const blob = new Blob([res.data], { type: 'application/x-musescore' });
++                        const a = document.createElement('a');
++                        a.href = URL.createObjectURL(blob);
++                        a.download = res.filename || 'score.mscz';
++                        a.click();
++                        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
++                  }).catch((e) => console.error('[ms3] file-save failed:', e));
++            });
++#else
+             saveFile();
++#endif
++            }
+       else if (cmd == "file-save-as")
+             saveAs(cs, false);
+       else if (cmd == "file-save-a-copy")
+@@ -6615,6 +6698,29 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+       else if (cmd == "parts")
+             startExcerptsDialog();
+       else if (cmd == "fullscreen") {
++#ifdef Q_OS_WASM
++            EM_ASM({
++                  if (typeof window === 'undefined' || typeof document === 'undefined') return;
++                  const onToggle = (window.ms3 && window.ms3.onToggleFullscreen) || (window.MS3_CONFIG && window.MS3_CONFIG.onToggleFullscreen);
++                  if (typeof onToggle === 'function') {
++                        onToggle();
++                        return;
++                  }
++                  if (window.parent && window.parent !== window) {
++                        window.parent.postMessage({ type: 'mscz:toggleFullscreen' }, '*');
++                        return;
++                  }
++                  if (document.fullscreenElement) {
++                        if (navigator.keyboard && navigator.keyboard.unlock) navigator.keyboard.unlock();
++                        document.exitFullscreen().catch(() => {});
++                  } else if (document.documentElement && document.documentElement.requestFullscreen) {
++                        document.documentElement.requestFullscreen().then(() => {
++                              if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
++                        }).catch(() => {});
++                  }
++            });
++            a->setChecked(false);
++#else
+             _fullscreen = a->isChecked();
+             if (_fullscreen)
+                   showFullScreen();
+@@ -6625,6 +6731,7 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+             // Qt Bug: Toolbar goes into unified mode
+             // after switching back from fullscreen
+             setUnifiedTitleAndToolBarOnMac(false);
++#endif
+ #endif
+             }
+       else if (cmd == "config-raster")

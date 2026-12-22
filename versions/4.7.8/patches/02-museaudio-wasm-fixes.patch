@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/framework/audio/common/audiotypes.h b/src/framework/audio/common/audiotypes.h
+index 1ba7d7724b..d286a27a0c 100644
+--- a/src/framework/audio/common/audiotypes.h
++++ b/src/framework/audio/common/audiotypes.h
+@@ -182,12 +182,12 @@ enum class AudioResourceType {
+     AudioUnit,
+ };
+ 
+-static const std::map<AudioResourceType, QString> RESOURCE_TYPE_MAP = {
+-    { AudioResourceType::Undefined, "undefined" },
+-    { AudioResourceType::MuseSamplerSoundPack, "muse_sampler_sound_pack" },
+-    { AudioResourceType::FluidSoundfont, "fluid_soundfont" },
+-    { AudioResourceType::VstPlugin, "vst_plugin" },
+-    { AudioResourceType::MusePlugin, "muse_plugin" },
++static const std::map<AudioResourceType, String> RESOURCE_TYPE_MAP = {
++    { AudioResourceType::Undefined, u"undefined" },
++    { AudioResourceType::MuseSamplerSoundPack, u"muse_sampler_sound_pack" },
++    { AudioResourceType::FluidSoundfont, u"fluid_soundfont" },
++    { AudioResourceType::VstPlugin, u"vst_plugin" },
++    { AudioResourceType::MusePlugin, u"muse_plugin" },
+ };
+ 
+ struct AudioResourceMeta {
+diff --git a/src/framework/audio/common/workmode.cpp b/src/framework/audio/common/workmode.cpp
+index 12af9a8030..aef2a2b9b9 100644
+--- a/src/framework/audio/common/workmode.cpp
++++ b/src/framework/audio/common/workmode.cpp
+@@ -22,7 +22,9 @@
+ 
+ #include "workmode.h"
+ 
++#ifndef NO_QT_SUPPORT
+ #include "global/settings.h"
++#endif
+ 
+ #include "muse_framework_config.h"
+ 
+@@ -32,16 +34,22 @@ using namespace muse::audio;
+ workmode::Mode workmode::m_mode = workmode::Mode::Undefined;
+ workmode::Mode workmode::m_desiredMode = workmode::Mode::Undefined;
+ 
++#ifndef NO_QT_SUPPORT
+ static const Settings::Key WORKMODE_KEY("audio", "dev/workmode");
++#endif
+ 
+ void workmode::load()
+ {
++#ifndef NO_QT_SUPPORT
+     int val = settings()->value(WORKMODE_KEY).toInt();
+     if (val > 0 && val <= 3) {
+         m_mode = static_cast<Mode>(val);
+     } else {
+         m_mode = defaultMode();
+     }
++#else
++    m_mode = defaultMode();
++#endif
+ 
+     m_desiredMode = m_mode;
+ }
+@@ -59,7 +67,9 @@ workmode::Mode workmode::mode()
+ void workmode::setMode(Mode m)
+ {
+     //! NOTE Need restart
++#ifndef NO_QT_SUPPORT
+     settings()->setLocalValue(WORKMODE_KEY, Val(static_cast<int>(m)));
++#endif
+     m_desiredMode = m;
+ }
+ 
+diff --git a/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h b/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h
+index f228a29c87..c668bf73c0 100644
+--- a/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h
++++ b/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h
+@@ -23,9 +23,10 @@
+ #pragma once
+ 
+ #include "audio/engine/isoundfontrepository.h"
++#include "global/async/asyncable.h"
+ 
+ namespace muse::audio::synth {
+-class SoundFontRepository : public ISoundFontRepository
++class SoundFontRepository : public ISoundFontRepository, public async::Asyncable
+ {
+ public:
+     void loadSoundFonts(const std::vector<SoundFontUri>& uris) override;
+diff --git a/src/framework/audio/engine/platform/general/generalaudioworker.cpp b/src/framework/audio/engine/platform/general/generalaudioworker.cpp
+index a2f38a94eb..5fd71d2b1e 100644
+--- a/src/framework/audio/engine/platform/general/generalaudioworker.cpp
++++ b/src/framework/audio/engine/platform/general/generalaudioworker.cpp
+@@ -57,9 +57,11 @@ void GeneralAudioWorker::run(Callback callback)
+         th_main(callback);
+     });
+ 
++#ifndef Q_OS_WASM
+     if (!muse::setThreadPriority(*m_thread, ThreadPriority::High)) {
+         LOGE() << "Unable to change audio thread priority";
+     }
++#endif
+ }
+ 
+ void GeneralAudioWorker::setInterval(const msecs_t interval)
+diff --git a/src/web/audioengine/CMakeLists.txt b/src/web/audioengine/CMakeLists.txt
+index 6a32d6ce1c..1dd68d791b 100644
+--- a/src/web/audioengine/CMakeLists.txt
++++ b/src/web/audioengine/CMakeLists.txt
+@@ -49,6 +49,7 @@ set(CMAKE_MODULE_PATH
+ include(MuseCreateModule)
+ include(SetupCompileWarnings)
+ include(GetBuildType)
++include(GetPlatformInfo)
+ 
+ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${MU_ROOT}/build.artifacts)
+ 
+@@ -61,13 +62,17 @@ else()
+     set(EMCC_LINKER_FLAGS -Os)
+ endif()
+ 
++add_definitions(-DNO_QT_SUPPORT)
++add_definitions(-DQ_OS_WASM)
++set(GLOBAL_NO_INTERNAL ON)
++set(MUSE_MODULE_AUDIO_WORKMODE 2)
++configure_file(${MU_ROOT}/src/framework/cmake/muse_framework_config.h.in muse_framework_config.h )
++
+ set(AUDIO_ROOT ${MU_ROOT}/src/framework/audio)
+ add_subdirectory(${AUDIO_ROOT}/common common)
+ set(WEBWORKER_FACADE_MODE OFF)
+ add_subdirectory(${AUDIO_ROOT}/engine engine)
+ 
+-target_link_libraries(MuseAudio PRIVATE muse_audio_common muse_audio_engine)
+-
+ add_executable(MuseAudio
+     ${CMAKE_CURRENT_LIST_DIR}/engine_export.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/webaudioengine.cpp
+@@ -96,17 +101,13 @@ target_include_directories(MuseAudio PRIVATE
+     # end compat
+ )
+ 
+-add_definitions(-DNO_QT_SUPPORT)
+-add_definitions(-DQ_OS_WASM)
+-set(GLOBAL_NO_INTERNAL ON)
+-
+-configure_file(${MU_ROOT}/src/framework/cmake/muse_framework_config.h.in muse_framework_config.h )
+-
+ add_subdirectory(${MU_ROOT}/src/framework/global global)
+ 
+ target_link_libraries(MuseAudio PRIVATE
+     embind
+     muse::global
++    muse_audio_common
++    muse_audio_engine
+ )
+ 
+ #set_target_properties(MuseAudio PROPERTIES OUTPUT_NAME "MuseAudio.wasm")
+@@ -117,7 +118,7 @@ target_link_options(MuseAudio PRIVATE "SHELL:-s MODULARIZE=1")
+ target_link_options(MuseAudio PRIVATE "SHELL:-s FETCH=1")
+ target_link_options(MuseAudio PRIVATE "SHELL:-s INITIAL_MEMORY=50MB")
+ target_link_options(MuseAudio PRIVATE "SHELL:-s ALLOW_MEMORY_GROWTH=1")
+-target_link_options(MuseAudio PRIVATE "SHELL:-s EXPORTED_RUNTIME_METHODS=ccall,cwrap")
++target_link_options(MuseAudio PRIVATE "SHELL:-s EXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8")
+ target_link_options(MuseAudio PRIVATE "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_Init,_process]")
+ 
+ if (MUSE_MODULE_AUDIO_WORKER)
+diff --git a/src/web/audioengine/webaudioengine.cpp b/src/web/audioengine/webaudioengine.cpp
+index b26af415e9..92010bd960 100644
+--- a/src/web/audioengine/webaudioengine.cpp
++++ b/src/web/audioengine/webaudioengine.cpp
+@@ -24,6 +24,7 @@
+ #include "global/modularity/ioc.h"
+ 
+ #include "global/runtime.h"
++#include "global/async/processevents.h"
+ 
+ #include "audio/common/rpc/platform/web/webrpcchannel.h"
+ 
+@@ -81,7 +82,7 @@ void WebAudioEngine::init()
+     m_rpcChannel->setupOnEngine();
+     ioc()->registerExport<IRpcChannel>(moduleName(), m_rpcChannel);
+ 
+-    m_controller = std::make_shared<EngineController>(m_rpcChannel);
++    m_controller = std::make_shared<EngineController>(m_rpcChannel, modularity::globalCtx());
+     m_controller->registerExports();
+     m_controller->onStartRunning();
+ 
+@@ -90,5 +91,6 @@ void WebAudioEngine::init()
+ 
+ void WebAudioEngine::process(float* stream, unsigned samplesPerChannel)
+ {
++    async::processMessages();
+     m_controller->process(stream, samplesPerChannel);
+ }

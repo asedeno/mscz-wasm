@@ -1,0 +1,762 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/palette.cpp b/mscore/palette.cpp
+index 50824e3b30..b417ee7c90 100644
+--- a/mscore/palette.cpp
++++ b/mscore/palette.cpp
+@@ -1495,8 +1495,9 @@ bool Palette::read(const QString& p)
+             if (e.name() == "museScore") {
+                   QString version = e.attribute("version");
+                   QStringList sl = version.split('.');
+-                  int versionId = sl[0].toInt() * 100 + sl[1].toInt();
+-                  gscore->setMscVersion(versionId);
++                  int versionId = (sl.size() >= 2) ? (sl[0].toInt() * 100 + sl[1].toInt()) : MSCVERSION;
++                  if (gscore)
++                        gscore->setMscVersion(versionId);
+ 
+                   while (e.readNextStartElement()) {
+                         if (e.name() == "Palette") {
+diff --git a/mscore/palette/palettetree.cpp b/mscore/palette/palettetree.cpp
+index 6e64f52de0..2c84367e4c 100644
+--- a/mscore/palette/palettetree.cpp
++++ b/mscore/palette/palettetree.cpp
+@@ -625,8 +625,9 @@ bool PalettePanel::readFromFile(const QString& p)
+             if (e.name() == "museScore") {
+                   QString version = e.attribute("version");
+                   QStringList sl = version.split('.');
+-                  int versionId = sl[0].toInt() * 100 + sl[1].toInt();
+-                  gscore->setMscVersion(versionId); // TODO: what is this?
++                  int versionId = (sl.size() >= 2) ? (sl[0].toInt() * 100 + sl[1].toInt()) : MSCVERSION;
++                  if (gscore)
++                        gscore->setMscVersion(versionId); // TODO: what is this?
+ 
+                   while (e.readNextStartElement()) {
+                         if (e.name() == "Palette")
+diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
+index 4990857604..f408707b07 100644
+--- a/mscore/palette/palettewidget.cpp
++++ b/mscore/palette/palettewidget.cpp
+@@ -20,9 +20,416 @@
+ #include "palettewidget.h"
+ 
+ #include "musescore.h"
++#include "preferences.h"
++
++#ifdef Q_OS_WASM
++
++#include "palette.h"
++#include "palette/palettemodel.h"
++#include "palette/palettetree.h"
++#include "palette/paletteworkspace.h"
++#include "libmscore/score.h"
++
++#include <QDir>
++#include <QFileInfo>
++#include <QJsonObject>
++
++namespace Ms {
++
++namespace {
++
++static Palette* createPaletteFromPanel(const PalettePanel& pp)
++      {
++      Palette* sp = new Palette();
++      sp->setName(pp.name());
++      const QSize gridSize = pp.gridSize();
++      sp->setGrid(gridSize.width(), gridSize.height());
++      sp->setMag(pp.mag());
++      sp->setDrawGrid(pp.drawGrid());
++      sp->setYOffset(pp.yOffset());
++      sp->setMoreElements(false);
++
++      for (int i = 0; i < pp.ncells(); ++i) {
++            PaletteCellConstPtr cell = pp.cell(i);
++            if (!cell || !cell->visible || !cell->element)
++                  continue;
++            Element* cloned = cell->element->clone();
++            if (!cloned)
++                  continue;
++            PaletteCell* newCell = sp->append(cloned, cell->name, cell->tag, cell->mag);
++            if (newCell) {
++                  newCell->drawStaff = cell->drawStaff;
++                  newCell->xoffset = cell->xoffset;
++                  newCell->yoffset = cell->yoffset;
++                  newCell->readOnly = cell->readOnly;
++                  }
++            }
++      return sp;
++      }
++
++static Palette* readPaletteArchive(const QString& path)
++      {
++      if (!gscore || !QFileInfo::exists(path))
++            return nullptr;
++
++      PalettePanel pp;
++      if (pp.readFromFile(path) && pp.ncells() > 0) {
++            Palette* sp = createPaletteFromPanel(pp);
++            if (sp->size() > 0) {
++                  if (sp->name().trimmed().isEmpty())
++                        sp->setName(QFileInfo(path).completeBaseName());
++                  return sp;
++                  }
++            delete sp;
++            }
++
++      Palette* legacy = new Palette();
++      if (legacy->read(path) && legacy->size() > 0) {
++            if (legacy->name().trimmed().isEmpty())
++                  legacy->setName(QFileInfo(path).completeBaseName());
++            return legacy;
++            }
++      delete legacy;
++      return nullptr;
++      }
++
++} // namespace
++
++PaletteWidget::PaletteWidget(PaletteWorkspace* w, QWidget* parent, Qt::WindowFlags flags)
++   : QDockWidget(qApp->translate("Ms::PaletteBox", "Palettes"), parent, flags), _workspace(w)
++      {
++      setObjectName("palette-widget");
++      setAllowedAreas(Qt::DockWidgetAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea));
++
++      QWidget* container = new QWidget(this);
++      QVBoxLayout* vbox = new QVBoxLayout(container);
++      vbox->setContentsMargins(4, 4, 4, 4);
++      vbox->setSpacing(4);
++
++      _searchBox = new QLineEdit(container);
++      _searchBox->setPlaceholderText(qApp->translate("Ms::PaletteBox", "Search palettes…"));
++      _searchBox->setClearButtonEnabled(true);
++      vbox->addWidget(_searchBox);
++
++      QSplitter* splitter = new QSplitter(Qt::Vertical, container);
++      _categoryList = new QListWidget(splitter);
++      _categoryList->setUniformItemSizes(true);
++      _categoryList->setMinimumHeight(110);
++
++      _stack = new QStackedWidget(splitter);
++      splitter->addWidget(_categoryList);
++      splitter->addWidget(_stack);
++      splitter->setStretchFactor(0, 2);
++      splitter->setStretchFactor(1, 5);
++      vbox->addWidget(splitter, 1);
++
++      setWidget(container);
++
++      connect(_categoryList, &QListWidget::currentRowChanged, this, [this](int row) {
++            if (row >= 0 && row < _stack->count())
++                  _stack->setCurrentIndex(row);
++            });
++      connect(_searchBox, &QLineEdit::textChanged, this, &PaletteWidget::filterPalettes);
++
++      ensureWorkspaceConnections();
++      retranslate();
++      if (gscore)
++            populatePalettes();
++      }
++
++void PaletteWidget::ensureWorkspaceConnections()
++      {
++      if (!_workspace && mscore)
++            _workspace = mscore->getPaletteWorkspace();
++      if (_workspace) {
++            connect(_workspace, &PaletteWorkspace::userPaletteChanged, this, &PaletteWidget::onWorkspacePalettesChanged, Qt::UniqueConnection);
++            if (PaletteTreeModel* model = _workspace->userPaletteModel())
++                  connect(model, &QAbstractItemModel::modelReset, this, &PaletteWidget::onWorkspacePalettesChanged, Qt::UniqueConnection);
++            }
++      if (mscore)
++            connect(mscore, &MuseScore::workspacesChanged, this, &PaletteWidget::onWorkspacePalettesChanged, Qt::UniqueConnection);
++      }
++
++void PaletteWidget::onWorkspacePalettesChanged()
++      {
++      ensureWorkspaceConnections();
++      if (gscore)
++            rebuildPalettes();
++      }
++
++void PaletteWidget::clearPalettePages()
++      {
++      if (!_stack || !_categoryList)
++            return;
++      while (_stack->count() > 0) {
++            QWidget* w = _stack->widget(0);
++            _stack->removeWidget(w);
++            delete w;
++            }
++      _palettes.clear();
++      _paletteCustomFlags.clear();
++      _categoryList->clear();
++      }
++
++void PaletteWidget::addPalettePage(Palette* sp, bool isCustom)
++      {
++      if (!sp)
++            return;
++      sp->setReadOnly(true);
++      sp->setShowContextMenu(false);
++      PaletteScrollArea* psa = new PaletteScrollArea(sp, _stack);
++      psa->setRestrictHeight(false);
++      const QString title = qApp->translate("Palette", sp->name().toUtf8().constData()).replace("&&", "&");
++      _categoryList->addItem(title);
++      _stack->addWidget(psa);
++      _palettes.push_back(sp);
++      _paletteCustomFlags.push_back(isCustom);
++      }
++
++void PaletteWidget::ensurePopulated()
++      {
++      if (!_populated && gscore)
++            populatePalettes();
++      }
++
++void PaletteWidget::populatePalettes()
++      {
++      if (_populated || !gscore)
++            return;
++      rebuildPalettes();
++      }
++
++void PaletteWidget::rebuildPalettes(const QString& preferredSelection)
++      {
++      if (!gscore)
++            return;
++      ensureWorkspaceConnections();
++
++      QString targetSelection = preferredSelection;
++      if (targetSelection.isEmpty() && _categoryList && _categoryList->currentRow() >= 0 && _categoryList->currentRow() < _palettes.size())
++            targetSelection = _palettes[_categoryList->currentRow()]->name();
++
++      _populated = true;
++      const bool prevBlocked = _categoryList->blockSignals(true);
++      clearPalettePages();
++
++      // 1. Discover custom .mpal files staged in dataPath/palettes or mscoreGlobalShare/palettes
++      QStringList candidateDirs;
++      candidateDirs << (dataPath + QStringLiteral("/palettes"));
++      candidateDirs << (mscoreGlobalShare + QStringLiteral("palettes"));
++
++      QStringList validCustomPaths;
++      for (const QString& existing : qAsConst(_customPaletteFiles)) {
++            const QString abs = QFileInfo(existing).absoluteFilePath();
++            if (QFileInfo::exists(abs) && !validCustomPaths.contains(abs))
++                  validCustomPaths.append(abs);
++            }
++      for (const QString& dirPath : qAsConst(candidateDirs)) {
++            QDir dir(dirPath);
++            if (!dir.exists())
++                  continue;
++            const QStringList entries = dir.entryList(QStringList() << QStringLiteral("*.mpal"), QDir::Files, QDir::Name);
++            for (const QString& entry : entries) {
++                  const QString abs = QFileInfo(dir.filePath(entry)).absoluteFilePath();
++                  if (!validCustomPaths.contains(abs))
++                        validCustomPaths.append(abs);
++                  }
++            }
++      _customPaletteFiles = validCustomPaths;
++
++      for (const QString& mpalPath : qAsConst(_customPaletteFiles)) {
++            if (Palette* customSp = readPaletteArchive(mpalPath))
++                  addPalettePage(customSp, true);
++            }
++
++      // 2. Populate palettes from the active Workspace's PaletteTree when available
++      int addedWorkspacePanels = 0;
++      if (_workspace && _workspace->userPaletteModel() && _workspace->userPaletteModel()->paletteTree()) {
++            const PaletteTree* tree = _workspace->userPaletteModel()->paletteTree();
++            for (const std::unique_ptr<PalettePanel>& panelPtr : tree->palettes) {
++                  if (!panelPtr || !panelPtr->visible() || panelPtr->ncells() == 0)
++                        continue;
++                  Palette* sp = createPaletteFromPanel(*panelPtr);
++                  if (!sp || sp->size() == 0) {
++                        delete sp;
++                        continue;
++                        }
++                  addPalettePage(sp, panelPtr->custom());
++                  ++addedWorkspacePanels;
++                  }
++            }
++
++      // 3. Fallback to built-in default palette constructors if no workspace PaletteTree is loaded yet
++      if (addedWorkspacePanels == 0) {
++            addPalettePage(MuseScore::newClefsPalette());
++            addPalettePage(MuseScore::newKeySigPalette());
++            addPalettePage(MuseScore::newTimePalette());
++            addPalettePage(MuseScore::newAccidentalsPalette());
++            addPalettePage(MuseScore::newArticulationsPalette());
++            addPalettePage(MuseScore::newOrnamentsPalette());
++            addPalettePage(MuseScore::newDynamicsPalette());
++            addPalettePage(MuseScore::newTempoPalette());
++            addPalettePage(MuseScore::newTextPalette());
++            addPalettePage(MuseScore::newLinesPalette());
++            addPalettePage(MuseScore::newBarLinePalette());
++            addPalettePage(MuseScore::newRepeatsPalette());
++            addPalettePage(MuseScore::newBreaksPalette());
++            addPalettePage(MuseScore::newGraceNotePalette());
++            addPalettePage(MuseScore::newNoteHeadsPalette());
++            addPalettePage(MuseScore::newBeamPalette());
++            addPalettePage(MuseScore::newBreathPalette());
++            addPalettePage(MuseScore::newArpeggioPalette());
++            addPalettePage(MuseScore::newTremoloPalette());
++            addPalettePage(MuseScore::newFingeringPalette());
++            addPalettePage(MuseScore::newFretboardDiagramPalette());
++            addPalettePage(MuseScore::newBracketsPalette());
++            addPalettePage(MuseScore::newFramePalette());
++            }
++
++      _categoryList->blockSignals(prevBlocked);
++
++      int selectRow = 0;
++      if (!targetSelection.isEmpty()) {
++            for (int i = 0; i < _palettes.size(); ++i) {
++                  if (_palettes[i]->name() == targetSelection || _categoryList->item(i)->text() == targetSelection) {
++                        selectRow = i;
++                        break;
++                        }
++                  }
++            }
++      if (_categoryList->count() > 0) {
++            _categoryList->setCurrentRow(selectRow);
++            if (_stack && selectRow >= 0 && selectRow < _stack->count())
++                  _stack->setCurrentIndex(selectRow);
++            }
++      if (_searchBox && !_searchBox->text().trimmed().isEmpty())
++            filterPalettes(_searchBox->text());
++      }
++
++bool PaletteWidget::loadCustomPaletteFile(const QString& path, QString* outName, int* outCells)
++      {
++      if (!gscore)
++            return false;
++      const QString absPath = QFileInfo(path).absoluteFilePath();
++      Palette* testPalette = readPaletteArchive(absPath);
++      if (!testPalette)
++            return false;
++
++      const QString loadedName = testPalette->name();
++      const int loadedCells = testPalette->size();
++      delete testPalette;
++
++      _customPaletteFiles.removeAll(absPath);
++      _customPaletteFiles.prepend(absPath);
++      rebuildPalettes(loadedName);
++
++      if (outName)
++            *outName = loadedName;
++      if (outCells)
++            *outCells = loadedCells;
++      return true;
++      }
++
++QJsonArray PaletteWidget::paletteSummaryJson() const
++      {
++      QJsonArray arr;
++      for (int i = 0; i < _palettes.size(); ++i) {
++            const Palette* sp = _palettes[i];
++            if (!sp)
++                  continue;
++            QJsonObject obj;
++            obj["index"] = i;
++            obj["title"] = (_categoryList && _categoryList->item(i)) ? _categoryList->item(i)->text() : sp->name();
++            obj["rawName"] = sp->name();
++            obj["cells"] = sp->size();
++            obj["custom"] = (i < _paletteCustomFlags.size()) ? _paletteCustomFlags[i] : false;
++            obj["selected"] = (_categoryList && _categoryList->currentRow() == i);
++            arr.append(obj);
++            }
++      return arr;
++      }
++
++void PaletteWidget::filterPalettes(const QString& text)
++      {
++      if (!_populated && gscore)
++            populatePalettes();
++      const QString trimmed = text.trimmed();
++      int firstMatch = -1;
++      for (int i = 0; i < _palettes.size(); ++i) {
++            Palette* sp = _palettes[i];
++            QListWidgetItem* item = _categoryList->item(i);
++            if (trimmed.isEmpty()) {
++                  sp->filter(QString());
++                  item->setHidden(false);
++                  if (firstMatch < 0)
++                        firstMatch = i;
++                  }
++            else {
++                  const bool titleMatch = item->text().contains(trimmed, Qt::CaseInsensitive);
++                  const bool cellMatch = !sp->filter(trimmed); // Palette::filter returns true when all cells filtered out
++                  if (titleMatch)
++                        sp->filter(QString());
++                  const bool visible = titleMatch || cellMatch;
++                  item->setHidden(!visible);
++                  if (visible && firstMatch < 0)
++                        firstMatch = i;
++                  }
++            }
++      if (firstMatch >= 0 && (_categoryList->currentRow() < 0 || _categoryList->item(_categoryList->currentRow())->isHidden()))
++            _categoryList->setCurrentRow(firstMatch);
++      }
++
++void PaletteWidget::retranslate()
++      {
++      setWindowTitle(qApp->translate("Ms::PaletteBox", "Palettes"));
++      if (_searchBox)
++            _searchBox->setPlaceholderText(qApp->translate("Ms::PaletteBox", "Search palettes…"));
++      }
++
++void PaletteWidget::activateSearchBox()
++      {
++      if (_searchBox) {
++            _searchBox->setFocus();
++            _searchBox->selectAll();
++            }
++      }
++
++void PaletteWidget::applyCurrentPaletteElement()
++      {
++      const int idx = _stack ? _stack->currentIndex() : -1;
++      if (idx >= 0 && idx < _palettes.size())
++            _palettes[idx]->applyPaletteElement();
++      }
++
++void PaletteWidget::notifyElementDraggedToScoreView()
++      {
++      }
++
++void PaletteWidget::showEvent(QShowEvent* evt)
++      {
++      if (!_populated && gscore)
++            populatePalettes();
++      QDockWidget::showEvent(evt);
++      if (!wasShown) {
++            wasShown = true;
++            if (mscore)
++                  mscore->resizeDocks({ this }, { int(210 * guiScaling) }, Qt::Horizontal);
++            }
++      }
++
++void PaletteWidget::changeEvent(QEvent* evt)
++      {
++      QDockWidget::changeEvent(evt);
++      if (evt->type() == QEvent::LanguageChange)
++            retranslate();
++      }
++
++} // namespace Ms
++
++#else
++
+ #include "palette/paletteworkspace.h"
+ #include "plugin/qmliconview.h"
+-#include "preferences.h"
+ #include "qml/nativetooltip.h"
+ 
+ #include <QQmlContext>
+@@ -213,3 +620,4 @@ void PaletteWidget::registerQmlTypes()
+       }
+ 
+ } // namespace Ms
++#endif // Q_OS_WASM
+diff --git a/mscore/palette/palettewidget.h b/mscore/palette/palettewidget.h
+index b43fdb9205..205878f326 100644
+--- a/mscore/palette/palettewidget.h
++++ b/mscore/palette/palettewidget.h
+@@ -20,6 +20,70 @@
+ #ifndef __PALETTEWIDGET_H__
+ #define __PALETTEWIDGET_H__
+ 
++#include <QtCore/qglobal.h>
++#include <QDockWidget>
++#include <QJsonArray>
++#include <QLineEdit>
++#include <QListWidget>
++#include <QStackedWidget>
++#include <QStringList>
++#include <QVector>
++
++#ifdef Q_OS_WASM
++
++namespace Ms {
++
++class Palette;
++class PaletteWorkspace;
++
++//---------------------------------------------------------
++//   PaletteWidget (Pure-QWidget GPL-2.0 docked palette)
++//---------------------------------------------------------
++
++class PaletteWidget : public QDockWidget
++      {
++      Q_OBJECT
++
++      PaletteWorkspace* _workspace = nullptr;
++      QLineEdit* _searchBox = nullptr;
++      QListWidget* _categoryList = nullptr;
++      QStackedWidget* _stack = nullptr;
++      QVector<Palette*> _palettes;
++      QVector<bool> _paletteCustomFlags;
++      QStringList _customPaletteFiles;
++      bool _populated = false;
++      bool wasShown = false;
++
++      void populatePalettes();
++      void clearPalettePages();
++      void addPalettePage(Palette* sp, bool isCustom = false);
++      void filterPalettes(const QString& text);
++      void retranslate();
++      void ensureWorkspaceConnections();
++
++   private slots:
++      void onWorkspacePalettesChanged();
++
++   public:
++      PaletteWidget(PaletteWorkspace* w, QWidget* parent = nullptr, Qt::WindowFlags flags = Qt::WindowFlags());
++
++      void ensurePopulated();
++      void rebuildPalettes(const QString& preferredSelection = QString());
++      bool loadCustomPaletteFile(const QString& path, QString* outName = nullptr, int* outCells = nullptr);
++      int paletteCount() const { return _palettes.size(); }
++      QJsonArray paletteSummaryJson() const;
++
++      void activateSearchBox();
++      void applyCurrentPaletteElement();
++      void notifyElementDraggedToScoreView();
++
++      void showEvent(QShowEvent* event) override;
++      void changeEvent(QEvent* evt) override;
++      };
++
++}
++#else
++
+ #include "qmldockwidget.h"
+ 
+ namespace Ms {
+@@ -102,5 +166,6 @@ class PaletteWidget : public QmlDockWidget
+       };
+ 
+ }
++#endif // Q_OS_WASM
+ #endif
+ 
+diff --git a/mscore/palette/paletteworkspace.cpp b/mscore/palette/paletteworkspace.cpp
+index cf604c88ad..5c04c6cde8 100644
+--- a/mscore/palette/paletteworkspace.cpp
++++ b/mscore/palette/paletteworkspace.cpp
+@@ -180,7 +180,9 @@ static QModelIndex convertProxyIndex(const QModelIndex& srcIndex, const QAbstrac
+ PaletteElementEditor* AbstractPaletteController::elementEditor(const QModelIndex& paletteIndex)
+       {
+       PaletteElementEditor* ed = new PaletteElementEditor(this, paletteIndex, paletteIndex.data(PaletteTreeModel::PaletteTypeRole).value<PalettePanel::Type>(), this);
++#ifndef Q_OS_WASM
+       QQmlEngine::setObjectOwnership(ed, QQmlEngine::JavaScriptOwnership);
++#endif
+       return ed;
+       }
+ 
+@@ -728,7 +730,9 @@ FilterPaletteTreeModel* PaletteWorkspace::poolPaletteModel(const QModelIndex& in
+             return nullptr;
+ 
+       FilterPaletteTreeModel* m = new FilterPaletteTreeModel(filter, masterPalette);
++#ifndef Q_OS_WASM
+       QQmlEngine::setObjectOwnership(m, QQmlEngine::JavaScriptOwnership);
++#endif
+       return m;
+       }
+ 
+@@ -744,7 +748,9 @@ AbstractPaletteController* PaletteWorkspace::poolPaletteController(FilterPalette
+       c->setCustom(false);
+       c->setUserEditable(false);
+ //       AbstractPaletteController* c = new MasterPaletteController(poolPaletteModel, userPalette, this);
++#ifndef Q_OS_WASM
+       QQmlEngine::setObjectOwnership(c, QQmlEngine::JavaScriptOwnership);
++#endif
+       return c;
+       }
+ 
+@@ -793,7 +799,9 @@ QAbstractItemModel* PaletteWorkspace::availableExtraPalettesModel()
+                   }
+             }
+ 
++#ifndef Q_OS_WASM
+       QQmlEngine::setObjectOwnership(m, QQmlEngine::JavaScriptOwnership);
++#endif
+       return m;
+       }
+ 
+diff --git a/mscore/shortcut.cpp b/mscore/shortcut.cpp
+index b76ff2be1e..28ca561896 100644
+--- a/mscore/shortcut.cpp
++++ b/mscore/shortcut.cpp
+@@ -22,6 +22,7 @@ bool Shortcut::dirty = false;
+ QString Shortcut::source;
+ QHash<QByteArray, Shortcut*> Shortcut::_shortcuts;
+ extern QString dataPath;
++extern QString mscoreGlobalShare;
+ 
+ //---------------------------------------------------------
+ //    initial list of shortcuts
+@@ -4434,6 +4435,7 @@ void Shortcut::save()
+       for (auto i : _sc)
+             i.write(xml);
+       xml.etag();
++      xml.flush();
+       f.close();
+       }
+ 
+@@ -4450,6 +4452,7 @@ void Shortcut::saveToNewFile(QString fileLocation)
+       for (auto i : _sc)
+             i.write(xml);
+       xml.etag();
++      xml.flush();
+       f.close();
+       }
+ 
+@@ -4504,20 +4507,35 @@ void Shortcut::read(XmlReader& e)
+ //   read
+ //---------------------------------------------------------
+ 
+-void Shortcut::load()
++static void unbindConflictingShortcut(Shortcut* owner, const QKeySequence& ks)
+       {
+-      QFile f(dataPath + "/shortcuts.xml");
+-      if (!f.exists())
+-            f.setFileName(defaultFileName);
+-      if (!f.open(QIODevice::ReadOnly)) {
+-            qDebug("Cannot open shortcuts <%s>", qPrintable(f.fileName()));
++      if (!owner || ks.isEmpty())
+             return;
++      for (Shortcut* other : Shortcut::shortcuts()) {
++            if (!other || other == owner)
++                  continue;
++            if ((other->state() & owner->state()) == 0)
++                  continue;
++            if (other->keys().contains(ks)) {
++                  QList<QKeySequence> remaining = other->keys();
++                  remaining.removeAll(ks);
++                  const QKeySequence::StandardKey prevStd = other->standardKey();
++                  other->setKeys(remaining);
++                  if (prevStd != QKeySequence::UnknownKey)
++                        other->setStandardKey(prevStd);
++                  }
+             }
++      }
++
++static bool applyShortcutFileAtBoot(const QString& filePath, bool resolveConflicts)
++      {
++      QFile f(filePath);
++      if (!f.exists() || !f.open(QIODevice::ReadOnly))
++            return false;
+       if (MScore::debugMode)
+             qDebug("read shortcuts from <%s>", qPrintable(f.fileName()));
+ 
+       XmlReader e(&f);
+-
+       while (e.readNextStartElement()) {
+             if (e.name() == "Shortcuts") {
+                   while (e.readNextStartElement()) {
+@@ -4527,7 +4545,7 @@ void Shortcut::load()
+                                     const QStringRef& tag(e.name());
+                                     if (tag == "key") {
+                                           QString val(e.readElementText());
+-                                          sc = getShortcut(qPrintable(val));
++                                          sc = Shortcut::getShortcut(qPrintable(val));
+                                           if (!sc)
+                                                 qDebug("cannot find shortcut <%s>", qPrintable(val));
+                                           else
+@@ -4535,13 +4553,17 @@ void Shortcut::load()
+                                           }
+                                     else if (tag == "std") {
+                                           int i = e.readInt();
+-                                          if(sc && !QKeySequence::keyBindings((QKeySequence::StandardKey(i))).empty()) // make sure key binding is set for OS
+-                                                sc->_standardKey = QKeySequence::StandardKey(i);
++                                          if (sc && !QKeySequence::keyBindings((QKeySequence::StandardKey(i))).empty())
++                                                sc->setStandardKey(QKeySequence::StandardKey(i));
+                                           }
+                                     else if (tag == "seq") {
+                                           QString s = e.readElementText();
+-                                          if (sc)
+-                                                sc->_keys.append(Shortcut::keySeqFromString(s, QKeySequence::PortableText));
++                                          if (sc) {
++                                                const QKeySequence ks = Shortcut::keySeqFromString(s, QKeySequence::PortableText);
++                                                if (resolveConflicts)
++                                                      unbindConflictingShortcut(sc, ks);
++                                                sc->addShortcut(ks);
++                                                }
+                                           }
+                                     else
+                                           e.unknown();
+@@ -4554,7 +4576,25 @@ void Shortcut::load()
+             else
+                   e.unknown();
+             }
+-      source = f.fileName();
++      return true;
++      }
++
++void Shortcut::load()
++      {
++      if (!applyShortcutFileAtBoot(QString::fromLatin1(defaultFileName), false)) {
++            qDebug("Cannot open default shortcuts <%s>", defaultFileName);
++            return;
++            }
++      source = QString::fromLatin1(defaultFileName);
++
++      const QString siteFile = mscoreGlobalShare + "shortcuts/shortcuts.xml";
++      if (applyShortcutFileAtBoot(siteFile, true))
++            source = siteFile;
++
++      const QString userFile = dataPath + "/shortcuts.xml";
++      if (applyShortcutFileAtBoot(userFile, true))
++            source = userFile;
++
+       dirty = false;
+       }
+ 
+@@ -4620,6 +4660,8 @@ void Shortcut::loadFromNewFile(QString fileLocation)
+       for (const Shortcut1& sc : list) {
+             Shortcut* s = getShortcut(sc.key);
+             if (s) {
++                  for (const QKeySequence& ks : sc.keys)
++                        unbindConflictingShortcut(s, ks);
+                   s->setKeys(sc.keys);
+                   s->setStandardKey(sc.standardKey);
+                   }
+@@ -4662,15 +4704,34 @@ QActionGroup* Shortcut::getActionGroupForWidget(MsWidget w, Qt::ShortcutContext
+ 
+ void Shortcut::resetToDefault()
+       {
+-      QList<Shortcut1> sl = loadShortcuts(defaultFileName);
+-      for (const Shortcut1& sc : sl) {
++      for (Shortcut* s : _shortcuts) {
++            if (s)
++                  s->clear();
++            }
++      const QList<Shortcut1> baseList = loadShortcuts(QString::fromLatin1(defaultFileName));
++      for (const Shortcut1& sc : baseList) {
+             Shortcut* s = getShortcut(sc.key);
+             if (s) {
+                   s->setKeys(sc.keys);
+                   s->setStandardKey(sc.standardKey);
+                   }
+             }
+-      source = defaultFileName;
++      source = QString::fromLatin1(defaultFileName);
++
++      const QString siteFile = mscoreGlobalShare + "shortcuts/shortcuts.xml";
++      if (QFile::exists(siteFile)) {
++            const QList<Shortcut1> siteList = loadShortcuts(siteFile);
++            for (const Shortcut1& sc : siteList) {
++                  Shortcut* s = getShortcut(sc.key);
++                  if (s) {
++                        for (const QKeySequence& ks : sc.keys)
++                              unbindConflictingShortcut(s, ks);
++                        s->setKeys(sc.keys);
++                        s->setStandardKey(sc.standardKey);
++                        }
++                  }
++            source = siteFile;
++            }
+       dirty = true;
+       }
+ 

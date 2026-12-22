@@ -1,0 +1,869 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/wasm_bridge.cpp b/mscore/wasm_bridge.cpp
+new file mode 100644
+index 0000000000..240f4d1cc3
+--- /dev/null
++++ b/mscore/wasm_bridge.cpp
+@@ -0,0 +1,862 @@
++//=============================================================================
++//  Clean-room JavaScript <-> MuseScore Score Bridge for WebAssembly
++//  SPDX-License-Identifier: GPL-2.0-only
++//  Copyright (c) 2026 Alejandro R. Sedeño and contributors
++//  Licensed under the GNU General Public License version 2.0 only.
++//=============================================================================
++
++#include "musescore.h"
++#include "palette/palettewidget.h"
++#include "scoretab.h"
++#include "scoreview.h"
++#include "seq.h"
++#include "shortcut.h"
++#include "workspace.h"
++#include "audio/midi/msynthesizer.h"
++#include "audio/midi/synthesizer.h"
++#include "libmscore/excerpt.h"
++#include "libmscore/measure.h"
++#include "libmscore/page.h"
++#include "libmscore/part.h"
++#include "libmscore/score.h"
++#include "libmscore/xml.h"
++#include "thirdparty/qzip/qzipreader_p.h"
++
++#include <QAbstractEventDispatcher>
++#include <QBuffer>
++#include <QCoreApplication>
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QTimer>
++
++#include <emscripten.h>
++
++namespace Ms {
++
++namespace {
++
++enum HostOp {
++      OpNone = 0,
++      OpGetScoreInfo = 1,
++      OpLoadMscz = 2,
++      OpSaveMscz = 3,
++      OpSwitchPart = 4,
++      OpTriggerAction = 5,
++      OpExportSvg = 6,
++      OpLoadSoundFont = 7,
++      OpLoadShortcuts = 8,
++      OpSaveShortcuts = 9,
++      OpResetShortcuts = 10,
++      OpGetShortcut = 11,
++      OpLoadPalette = 12,
++      OpGetPalettes = 13,
++      OpLoadWorkspace = 14,
++      OpSwitchWorkspace = 15
++      };
++
++EM_JS(void, ms3_js_init_api, (), {
++      if (typeof window === 'undefined' || window.ms3) return;
++
++      window.__ms3Queue = [];
++      window.__ms3Resolvers = {};
++      window.__ms3NextId = 1;
++      window.__ms3Ready = false;
++      window.__ms3ReadyWaiters = [];
++
++      function wakeQtLoop() {
++            if (window.__qcanvas2dPushEvent) {
++                  window.__qcanvas2dPushEvent({ t: 9 });
++            } else if (window.__qcanvas2dWake) {
++                  const w = window.__qcanvas2dWake;
++                  window.__qcanvas2dWake = null;
++                  w();
++            }
++      }
++
++      function enqueueOp(op, strArg, intArg, bytes) {
++            return new Promise((resolve, reject) => {
++                  const id = window.__ms3NextId++;
++                  let u8 = null;
++                  if (bytes) {
++                        u8 = (bytes instanceof Uint8Array) ? bytes : new Uint8Array(bytes);
++                  }
++                  window.__ms3Resolvers[id] = { resolve, reject };
++                  window.__ms3Queue.push({
++                        id: id,
++                        op: op,
++                        strArg: strArg || "",
++                        intArg: intArg | 0,
++                        bytes: u8
++                  });
++                  wakeQtLoop();
++            });
++      }
++
++      function toBytes(input) {
++            if (!input) return null;
++            if (typeof input === 'string') return new TextEncoder().encode(input);
++            if (input instanceof Uint8Array) return input;
++            return new Uint8Array(input);
++      }
++
++      window.ms3 = {
++            isReady() {
++                  return !!window.__ms3Ready;
++            },
++            waitUntilReady() {
++                  if (window.__ms3Ready) return Promise.resolve(true);
++                  return new Promise((resolve) => {
++                        window.__ms3ReadyWaiters.push(resolve);
++                        wakeQtLoop();
++                  });
++            },
++            getScoreInfo() {
++                  return enqueueOp(1, "", 0, null);
++            },
++            loadMscz(bytes, filename) {
++                  return enqueueOp(2, filename || "score.mscz", 0, toBytes(bytes));
++            },
++            saveMscz() {
++                  return enqueueOp(3, "", 0, null);
++            },
++            switchPart(partIndex) {
++                  return enqueueOp(4, "", partIndex | 0, null);
++            },
++            triggerAction(actionName) {
++                  return enqueueOp(5, String(actionName || ""), 0, null);
++            },
++            exportSvg(pageIndex) {
++                  return enqueueOp(6, "", pageIndex | 0, null);
++            },
++            loadSoundFont(bytes, filename) {
++                  return enqueueOp(7, filename || "MuseScore_General.sf3", 0, toBytes(bytes));
++            },
++            loadShortcuts(xmlOrBytes) {
++                  return enqueueOp(8, "shortcuts.xml", 0, toBytes(xmlOrBytes));
++            },
++            saveShortcuts() {
++                  return enqueueOp(9, "", 0, null);
++            },
++            resetShortcuts() {
++                  return enqueueOp(10, "", 0, null);
++            },
++            getShortcut(actionName) {
++                  return enqueueOp(11, String(actionName || ""), 0, null);
++            },
++            loadPalette(bytes, filename) {
++                  return enqueueOp(12, filename || "custom.mpal", 0, toBytes(bytes));
++            },
++            getPalettes() {
++                  return enqueueOp(13, "", 0, null);
++            },
++            loadWorkspace(bytes, filename) {
++                  return enqueueOp(14, filename || "Custom.workspace", 0, toBytes(bytes));
++            },
++            switchWorkspace(workspaceName) {
++                  return enqueueOp(15, String(workspaceName || ""), 0, null);
++            }
++      };
++});
++
++EM_JS(void, ms3_js_notify_ready, (), {
++      if (typeof window === 'undefined') return;
++      if (!window.__ms3Ready) {
++            window.__ms3Ready = true;
++            const waiters = window.__ms3ReadyWaiters || [];
++            window.__ms3ReadyWaiters = [];
++            for (const fn of waiters) {
++                  try { fn(true); } catch (e) { console.error(e); }
++            }
++            window.dispatchEvent(new CustomEvent('ms3-ready'));
++      }
++});
++
++EM_JS(int, ms3_js_peek_header, (int* outId, int* outOp, int* outIntArg, int* outByteLen, char* strBuf, int strCap), {
++      if (typeof window === 'undefined' || !window.__ms3Queue || window.__ms3Queue.length === 0) return 0;
++      const item = window.__ms3Queue[0];
++      HEAP32[outId >> 2] = item.id | 0;
++      HEAP32[outOp >> 2] = item.op | 0;
++      HEAP32[outIntArg >> 2] = item.intArg | 0;
++      HEAP32[outByteLen >> 2] = item.bytes ? item.bytes.byteLength : 0;
++
++      const enc = new TextEncoder().encode(item.strArg || "");
++      const n = Math.min(enc.length, strCap - 1);
++      HEAPU8.set(enc.subarray(0, n), strBuf);
++      HEAPU8[strBuf + n] = 0;
++      return 1;
++});
++
++EM_JS(void, ms3_js_pop_bytes_into, (uchar* dstPtr, int maxLen), {
++      if (typeof window === 'undefined' || !window.__ms3Queue || window.__ms3Queue.length === 0) return;
++      const item = window.__ms3Queue.shift();
++      if (item.bytes && dstPtr && maxLen > 0) {
++            const n = Math.min(item.bytes.byteLength, maxLen);
++            HEAPU8.set(item.bytes.subarray(0, n), dstPtr);
++      }
++});
++
++EM_JS(void, ms3_js_resolve_json, (int id, const char* jsonUtf8), {
++      if (typeof window === 'undefined') return;
++      const entry = window.__ms3Resolvers && window.__ms3Resolvers[id];
++      if (!entry) return;
++      delete window.__ms3Resolvers[id];
++      try {
++            entry.resolve(JSON.parse(UTF8ToString(jsonUtf8)));
++      } catch (err) {
++            entry.reject(err);
++      }
++});
++
++EM_JS(void, ms3_js_resolve_bytes, (int id, const uchar* ptr, int len, const char* filenameUtf8), {
++      if (typeof window === 'undefined') return;
++      const entry = window.__ms3Resolvers && window.__ms3Resolvers[id];
++      if (!entry) return;
++      delete window.__ms3Resolvers[id];
++      const copy = new Uint8Array(len);
++      if (len > 0 && ptr) {
++            copy.set(HEAPU8.subarray(ptr, ptr + len));
++      }
++      entry.resolve({
++            ok: len > 0,
++            filename: UTF8ToString(filenameUtf8),
++            size: len,
++            data: copy
++      });
++});
++
++static int validateShortcutsXml(const QByteArray& xmlBytes)
++      {
++      if (xmlBytes.isEmpty())
++            return -1;
++      XmlReader e(xmlBytes);
++      bool foundRoot = false;
++      int scCount = 0;
++      if (e.readNextStartElement()) {
++            if (e.name() == "Shortcuts") {
++                  foundRoot = true;
++                  while (e.readNextStartElement()) {
++                        if (e.name() == "SC")
++                              ++scCount;
++                        e.skipCurrentElement();
++                        }
++                  }
++            else {
++                  e.skipCurrentElement();
++                  }
++            }
++      return (!foundRoot || e.hasError()) ? -1 : scCount;
++      }
++
++static bool validateWorkspaceArchive(const QString& archivePath)
++      {
++      MQZipReader zip(archivePath);
++      if (!zip.exists())
++            return false;
++      const QByteArray containerBytes = zip.fileData(QStringLiteral("META-INF/container.xml"));
++      if (containerBytes.isEmpty())
++            return false;
++      XmlReader ce(containerBytes);
++      QString rootFile;
++      if (ce.readNextStartElement()) {
++            if (ce.name() == "container") {
++                  while (ce.readNextStartElement()) {
++                        if (ce.name() == "rootfiles") {
++                              while (ce.readNextStartElement()) {
++                                    if (ce.name() == "rootfile" && rootFile.isEmpty())
++                                          rootFile = ce.attribute("full-path");
++                                    ce.skipCurrentElement();
++                                    }
++                              }
++                        else {
++                              ce.skipCurrentElement();
++                              }
++                        }
++                  }
++            else {
++                  ce.skipCurrentElement();
++                  }
++            }
++      if (rootFile.isEmpty())
++            return false;
++      const QByteArray wsBytes = zip.fileData(rootFile);
++      if (wsBytes.isEmpty())
++            return false;
++      XmlReader we(wsBytes);
++      bool foundWorkspace = false;
++      if (we.readNextStartElement()) {
++            if (we.name() == "museScore") {
++                  while (we.readNextStartElement()) {
++                        if (we.name() == "Workspace")
++                              foundWorkspace = true;
++                        we.skipCurrentElement();
++                        }
++                  }
++            else {
++                  we.skipCurrentElement();
++                  }
++            }
++      return foundWorkspace && !we.hasError();
++      }
++
++static QJsonArray workspaceNamesJson()
++      {
++      QJsonArray arr;
++      for (Workspace* w : WorkspacesManager::visibleWorkspaces()) {
++            if (w)
++                  arr.append(w->name());
++            }
++      return arr;
++      }
++
++static QJsonObject buildScoreInfoJson()
++      {
++      QJsonObject root;
++      root["ready"] = (mscore != nullptr && mscore->isVisible());
++      root["soundFontLoaded"] = (synti != nullptr && synti->hasSoundFontsLoaded());
++      root["playing"] = (seq != nullptr && seq->isPlaying());
++      root["playFrame"] = (seq != nullptr && seq->score()) ? seq->getCurTick() : 0;
++      root["workspace"] = WorkspacesManager::currentWorkspace() ? WorkspacesManager::currentWorkspace()->name() : QString();
++      root["customShortcuts"] = Shortcut::customSource();
++      if (!mscore) {
++            root["hasScore"] = false;
++            return root;
++            }
++      if (PaletteWidget* pw = mscore->getPaletteWidget()) {
++            pw->ensurePopulated();
++            root["paletteCount"] = pw->paletteCount();
++            }
++
++      Score* current = mscore->currentScore();
++      if (!current) {
++            root["hasScore"] = false;
++            return root;
++            }
++
++      MasterScore* master = current->masterScore();
++      root["hasScore"] = true;
++      root["currentTitle"] = current->title();
++      root["workTitle"] = master->metaTag("workTitle");
++      root["isMaster"] = current->isMaster();
++      root["dirty"] = !master->saved();
++      root["state"] = int(mscore->state());
++      root["noteEntryMode"] = (mscore->currentScoreView() && mscore->currentScoreView()->noteEntryMode());
++      root["currentPages"] = current->pages().size();
++
++      QJsonArray partsArr;
++      const QList<Score*> allScores = master->scoreList();
++      for (int i = 0; i < allScores.size(); ++i) {
++            Score* s = allScores.at(i);
++            if (s->pages().isEmpty()) {
++                  s->setLayoutMode(LayoutMode::PAGE);
++                  s->doLayout();
++                  }
++            int measureCount = 0;
++            for (Measure* m = s->firstMeasure(); m; m = m->nextMeasure())
++                  ++measureCount;
++
++            QJsonObject p;
++            p["index"] = i;
++            p["title"] = s->isMaster() ? QStringLiteral("Full Score") : s->title();
++            p["rawTitle"] = s->title();
++            p["isMaster"] = s->isMaster();
++            p["active"] = (s == current);
++            p["pages"] = s->pages().size();
++            p["measures"] = measureCount;
++            p["staves"] = s->nstaves();
++            partsArr.append(p);
++            }
++      root["parts"] = partsArr;
++      return root;
++      }
++
++static void flushGuiFrame()
++      {
++      if (auto* disp = QAbstractEventDispatcher::instance())
++            disp->flush();
++      }
++
++static void syncTabShortcutsIfNeeded()
++      {
++      if (!mscore || mscore->state() != STATE_NOTE_ENTRY_STAFF_TAB)
++            return;
++      static const char* stdNames[] = {
++            "note-longa", "note-breve", "pad-note-1", "pad-note-2", "pad-note-4",
++            "pad-note-8", "pad-note-16", "pad-note-32", "pad-note-64", "pad-note-128",
++            "pad-note-256", "pad-note-512", "pad-note-1024", "pad-rest", "rest"
++            };
++      static const char* tabNames[] = {
++            "note-longa-TAB", "note-breve-TAB", "pad-note-1-TAB", "pad-note-2-TAB", "pad-note-4-TAB",
++            "pad-note-8-TAB", "pad-note-16-TAB", "pad-note-32-TAB", "pad-note-64-TAB", "pad-note-128-TAB",
++            "pad-note-256-TAB", "pad-note-512-TAB", "pad-note-1024-TAB", "pad-rest-TAB", "rest-TAB"
++            };
++      for (unsigned i = 0; i < sizeof(stdNames) / sizeof(stdNames[0]); ++i) {
++            QAction* act = getAction(stdNames[i]);
++            const Shortcut* srt = Shortcut::getShortcut(tabNames[i]);
++            if (act && srt)
++                  act->setShortcuts(srt->keys());
++            }
++      }
++
++static bool s_inDrain = false;
++
++static void drainWasmHostCommands()
++      {
++      if (s_inDrain)
++            return;
++      if (!mscore || !mscore->isVisible())
++            return;
++
++      ms3_js_notify_ready();
++
++      s_inDrain = true;
++      int id = 0;
++      int op = 0;
++      int intArg = 0;
++      int byteLen = 0;
++      char strBuf[1024];
++
++      while (ms3_js_peek_header(&id, &op, &intArg, &byteLen, strBuf, sizeof(strBuf))) {
++            QByteArray payload;
++            if (byteLen > 0) {
++                  payload.resize(byteLen);
++                  ms3_js_pop_bytes_into(reinterpret_cast<uchar*>(payload.data()), byteLen);
++                  }
++            else {
++                  ms3_js_pop_bytes_into(nullptr, 0);
++                  }
++
++            const QString strArg = QString::fromUtf8(strBuf);
++
++            if (op == OpGetScoreInfo) {
++                  const QByteArray json = QJsonDocument(buildScoreInfoJson()).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpLoadMscz) {
++                  QDir().mkpath(QStringLiteral("/tmp/scores"));
++                  QString cleanName = QFileInfo(strArg).fileName();
++                  if (cleanName.isEmpty())
++                        cleanName = QStringLiteral("score.mscz");
++                  const QString fullPath = QStringLiteral("/tmp/scores/") + cleanName;
++
++                  QFile out(fullPath);
++                  bool wrote = false;
++                  if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++                        wrote = (out.write(payload) == payload.size());
++                        out.close();
++                        }
++
++                  QJsonObject res;
++                  if (!wrote) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Failed to write score to MEMFS");
++                        }
++                  else {
++                        // Close previously open scores to prevent unbounded MasterScore/MEMFS RAM growth
++                        const QList<MasterScore*> existingList = mscore->scores();
++                        for (MasterScore* existing : existingList) {
++                              if (existing) {
++                                    existing->setSaved(true);
++                                    mscore->closeScore(existing);
++                                    }
++                              }
++                        QDir scoresDir(QStringLiteral("/tmp/scores"));
++                        for (const QString& entry : scoresDir.entryList(QDir::Files)) {
++                              const QString candidate = scoresDir.filePath(entry);
++                              if (candidate != fullPath)
++                                    QFile::remove(candidate);
++                              }
++                        Score* opened = mscore->openScore(fullPath, true, true);
++                        if (opened && mscore->currentScoreView())
++                              mscore->currentScoreView()->setFocus();
++                        QCoreApplication::sendPostedEvents();
++                        flushGuiFrame();
++                        res = buildScoreInfoJson();
++                        res["ok"] = (opened != nullptr && res["hasScore"].toBool());
++                        res["path"] = fullPath;
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpSaveMscz) {
++                  Score* current = mscore->currentScore();
++                  if (!current) {
++                        ms3_js_resolve_bytes(id, nullptr, 0, "");
++                        continue;
++                        }
++                  MasterScore* master = current->masterScore();
++                  QString baseName = master->fileInfo()->completeBaseName();
++                  if (baseName.isEmpty())
++                        baseName = QStringLiteral("export");
++                  const QString exportName = baseName + QStringLiteral(".mscz");
++
++                  QByteArray msczBytes;
++                  QBuffer buf(&msczBytes);
++                  buf.open(QIODevice::WriteOnly);
++                  const bool ok = master->saveCompressedFile(&buf, baseName + QStringLiteral(".mscx"), false, true);
++                  buf.close();
++
++                  if (ok && !msczBytes.isEmpty()) {
++                        const QByteArray fnUtf8 = exportName.toUtf8();
++                        ms3_js_resolve_bytes(id, reinterpret_cast<const uchar*>(msczBytes.constData()), msczBytes.size(), fnUtf8.constData());
++                        }
++                  else {
++                        ms3_js_resolve_bytes(id, nullptr, 0, "");
++                        }
++                  }
++            else if (op == OpSwitchPart) {
++                  ScoreTab* tab = mscore->currentScoreTab();
++                  if (tab && mscore->currentScore()) {
++                        MasterScore* master = mscore->currentScore()->masterScore();
++                        const int maxParts = master->scoreList().size();
++                        if (intArg >= 0 && intArg < maxParts) {
++                              tab->setExcerpt(intArg);
++                              QCoreApplication::sendPostedEvents();
++                              flushGuiFrame();
++                              }
++                        }
++                  QJsonObject res = buildScoreInfoJson();
++                  res["ok"] = true;
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpTriggerAction) {
++                  const QByteArray actUtf8 = strArg.toUtf8();
++                  QAction* a = getAction(actUtf8.constData());
++                  QJsonObject res;
++                  if (a) {
++                        a->trigger();
++                        QCoreApplication::sendPostedEvents();
++                        flushGuiFrame();
++                        res = buildScoreInfoJson();
++                        res["ok"] = true;
++                        }
++                  else {
++                        res = buildScoreInfoJson();
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Unknown action: ") + strArg;
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpExportSvg) {
++                  Score* current = mscore->currentScore();
++                  QJsonObject res;
++                  if (!current || intArg < 0 || intArg >= current->pages().size()) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Invalid score or page index");
++                        }
++                  else {
++                        QByteArray svgBytes;
++                        QBuffer buf(&svgBytes);
++                        buf.open(QIODevice::WriteOnly);
++                        const bool ok = mscore->saveSvg(current, &buf, intArg, true);
++                        buf.close();
++                        res["ok"] = ok;
++                        res["page"] = intArg;
++                        res["svg"] = QString::fromUtf8(svgBytes);
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpLoadSoundFont) {
++                  const QString soundDir = mscoreGlobalShare + QStringLiteral("sound");
++                  QDir().mkpath(soundDir);
++                  QString cleanName = QFileInfo(strArg).fileName();
++                  if (cleanName.isEmpty())
++                        cleanName = QStringLiteral("MuseScore_General.sf3");
++                  const QString sfPath = soundDir + QStringLiteral("/") + cleanName;
++
++                  QFile out(sfPath);
++                  bool wrote = false;
++                  if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++                        wrote = (out.write(payload) == payload.size());
++                        out.close();
++                        }
++
++                  QJsonObject res;
++                  if (!wrote || !synti) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Failed to write SoundFont to MEMFS");
++                        }
++                  else {
++                        synti->init();
++                        bool added = false;
++                        if (Synthesizer* fl = synti->synthesizer(QStringLiteral("Fluid"))) {
++                              added = fl->addSoundFont(sfPath);
++                              for (MasterScore* ms : mscore->scores()) {
++                                    if (ms)
++                                          ms->rebuildAndUpdateExpressive(fl);
++                                    }
++                              }
++                        if (seq && !seq->isPlaying() && mscore->currentScoreView())
++                              seq->setScoreView(mscore->currentScoreView());
++                        res["ok"] = added && synti->hasSoundFontsLoaded();
++                        res["path"] = sfPath;
++                        res["size"] = payload.size();
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpLoadShortcuts) {
++                  QJsonObject res;
++                  const int scCount = validateShortcutsXml(payload);
++                  if (scCount < 0) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Invalid shortcuts.xml (expected <Shortcuts> XML)");
++                        }
++                  else {
++                        QDir().mkpath(dataPath);
++                        const QString scPath = dataPath + QStringLiteral("/shortcuts.xml");
++                        QFile out(scPath);
++                        bool wrote = false;
++                        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++                              wrote = (out.write(payload) == payload.size());
++                              out.close();
++                              }
++                        if (!wrote) {
++                              res["ok"] = false;
++                              res["error"] = QStringLiteral("Failed to write shortcuts.xml to MEMFS");
++                              }
++                        else {
++                              Shortcut::resetToDefault();
++                              Shortcut::loadFromNewFile(scPath);
++                              Shortcut::dirty = false;
++                              syncTabShortcutsIfNeeded();
++                              QCoreApplication::sendPostedEvents();
++                              flushGuiFrame();
++                              res["ok"] = true;
++                              res["path"] = scPath;
++                              res["loadedEntries"] = scCount;
++                              res["customShortcuts"] = Shortcut::customSource();
++                              }
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpSaveShortcuts) {
++                  const QString tmpPath = QStringLiteral("/tmp/shortcuts_export.xml");
++                  QFile::remove(tmpPath);
++                  Shortcut::saveToNewFile(tmpPath);
++                  QFile in(tmpPath);
++                  QByteArray xmlBytes;
++                  if (in.open(QIODevice::ReadOnly)) {
++                        xmlBytes = in.readAll();
++                        in.close();
++                        }
++                  QFile::remove(tmpPath);
++                  if (!xmlBytes.isEmpty()) {
++                        ms3_js_resolve_bytes(id, reinterpret_cast<const uchar*>(xmlBytes.constData()), xmlBytes.size(), "shortcuts.xml");
++                        }
++                  else {
++                        ms3_js_resolve_bytes(id, nullptr, 0, "");
++                        }
++                  }
++            else if (op == OpResetShortcuts) {
++                  QFile::remove(dataPath + QStringLiteral("/shortcuts.xml"));
++                  Shortcut::resetToDefault();
++                  Shortcut::dirty = false;
++                  syncTabShortcutsIfNeeded();
++                  QCoreApplication::sendPostedEvents();
++                  flushGuiFrame();
++                  QJsonObject res;
++                  res["ok"] = true;
++                  res["customShortcuts"] = Shortcut::customSource();
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpGetShortcut) {
++                  const QByteArray actUtf8 = strArg.toUtf8();
++                  Shortcut* sc = Shortcut::getShortcut(actUtf8.constData());
++                  QJsonObject res;
++                  res["action"] = strArg;
++                  if (!sc) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Unknown shortcut action: ") + strArg;
++                        }
++                  else {
++                        QJsonArray keysArr;
++                        for (const QKeySequence& ks : sc->keys())
++                              keysArr.append(Shortcut::keySeqToString(ks, QKeySequence::PortableText));
++                        QJsonArray activeArr;
++                        if (QAction* act = sc->action()) {
++                              for (const QKeySequence& ks : act->shortcuts())
++                                    activeArr.append(Shortcut::keySeqToString(ks, QKeySequence::PortableText));
++                              }
++                        res["ok"] = true;
++                        res["keys"] = keysArr;
++                        res["activeKeys"] = activeArr;
++                        res["display"] = sc->keysToString();
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpLoadPalette) {
++                  QJsonObject res;
++                  PaletteWidget* pw = mscore->getPaletteWidget();
++                  if (!pw || payload.isEmpty()) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Palette widget unavailable or empty .mpal payload");
++                        }
++                  else {
++                        const QString palDir = dataPath + QStringLiteral("/palettes");
++                        QDir().mkpath(palDir);
++                        QString cleanName = QFileInfo(strArg).fileName();
++                        if (cleanName.isEmpty())
++                              cleanName = QStringLiteral("custom.mpal");
++                        if (!cleanName.endsWith(QStringLiteral(".mpal"), Qt::CaseInsensitive))
++                              cleanName += QStringLiteral(".mpal");
++                        const QString fullPath = palDir + QStringLiteral("/") + cleanName;
++
++                        QFile out(fullPath);
++                        bool wrote = false;
++                        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++                              wrote = (out.write(payload) == payload.size());
++                              out.close();
++                              }
++                        QString loadedName;
++                        int loadedCells = 0;
++                        if (!wrote || !pw->loadCustomPaletteFile(fullPath, &loadedName, &loadedCells)) {
++                              QFile::remove(fullPath);
++                              res["ok"] = false;
++                              res["error"] = QStringLiteral("Failed to parse .mpal palette archive");
++                              }
++                        else {
++                              QCoreApplication::sendPostedEvents();
++                              flushGuiFrame();
++                              res["ok"] = true;
++                              res["name"] = loadedName;
++                              res["cells"] = loadedCells;
++                              res["path"] = fullPath;
++                              res["palettes"] = pw->paletteSummaryJson();
++                              }
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpGetPalettes) {
++                  QJsonObject res;
++                  PaletteWidget* pw = mscore->getPaletteWidget();
++                  if (pw)
++                        pw->ensurePopulated();
++                  res["ok"] = (pw != nullptr);
++                  res["workspace"] = WorkspacesManager::currentWorkspace() ? WorkspacesManager::currentWorkspace()->name() : QString();
++                  res["workspaces"] = workspaceNamesJson();
++                  res["palettes"] = pw ? pw->paletteSummaryJson() : QJsonArray();
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpLoadWorkspace) {
++                  QJsonObject res;
++                  if (payload.isEmpty()) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Empty .workspace payload");
++                        }
++                  else {
++                        QDir().mkpath(QStringLiteral("/tmp"));
++                        const QString probePath = QStringLiteral("/tmp/probe_upload.workspace");
++                        QFile probe(probePath);
++                        bool wroteProbe = false;
++                        if (probe.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
++                              wroteProbe = (probe.write(payload) == payload.size());
++                              probe.close();
++                              }
++                        if (!wroteProbe || !validateWorkspaceArchive(probePath)) {
++                              QFile::remove(probePath);
++                              res["ok"] = false;
++                              res["error"] = QStringLiteral("Invalid .workspace archive");
++                              }
++                        else {
++                              const QString wsDir = dataPath + QStringLiteral("/workspaces");
++                              QDir().mkpath(wsDir);
++                              QString cleanName = QFileInfo(strArg).fileName();
++                              if (cleanName.isEmpty())
++                                    cleanName = QStringLiteral("Custom.workspace");
++                              if (!cleanName.endsWith(QStringLiteral(".workspace"), Qt::CaseInsensitive))
++                                    cleanName += QStringLiteral(".workspace");
++                              const QString fullPath = wsDir + QStringLiteral("/") + cleanName;
++                              QFile::remove(fullPath);
++                              const bool moved = QFile::rename(probePath, fullPath);
++                              if (!moved)
++                                    QFile::remove(probePath);
++
++                              WorkspacesManager::refreshWorkspaces();
++                              const QString baseName = QFileInfo(fullPath).completeBaseName();
++                              Workspace* target = nullptr;
++                              for (Workspace* w : WorkspacesManager::workspaces()) {
++                                    if (w && (QFileInfo(w->path()).absoluteFilePath() == QFileInfo(fullPath).absoluteFilePath() || w->name() == baseName)) {
++                                          target = w;
++                                          break;
++                                          }
++                                    }
++                              if (!moved || !target) {
++                                    res["ok"] = false;
++                                    res["error"] = QStringLiteral("Workspace could not be registered");
++                                    }
++                              else {
++                                    mscore->changeWorkspace(target);
++                                    if (PaletteWidget* pw = mscore->getPaletteWidget())
++                                          pw->rebuildPalettes();
++                                    QCoreApplication::sendPostedEvents();
++                                    flushGuiFrame();
++                                    res["ok"] = true;
++                                    res["workspace"] = target->name();
++                                    res["path"] = fullPath;
++                                    res["workspaces"] = workspaceNamesJson();
++                                    res["palettes"] = mscore->getPaletteWidget() ? mscore->getPaletteWidget()->paletteSummaryJson() : QJsonArray();
++                                    }
++                              }
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpSwitchWorkspace) {
++                  QJsonObject res;
++                  Workspace* target = WorkspacesManager::findByName(strArg);
++                  if (!target)
++                        target = WorkspacesManager::findByTranslatableName(strArg);
++                  if (!target) {
++                        res["ok"] = false;
++                        res["error"] = QStringLiteral("Unknown workspace: ") + strArg;
++                        res["workspaces"] = workspaceNamesJson();
++                        }
++                  else {
++                        mscore->changeWorkspace(target);
++                        if (PaletteWidget* pw = mscore->getPaletteWidget())
++                              pw->rebuildPalettes();
++                        QCoreApplication::sendPostedEvents();
++                        flushGuiFrame();
++                        res["ok"] = true;
++                        res["workspace"] = target->name();
++                        res["workspaces"] = workspaceNamesJson();
++                        res["palettes"] = mscore->getPaletteWidget() ? mscore->getPaletteWidget()->paletteSummaryJson() : QJsonArray();
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            }
++
++      s_inDrain = false;
++      }
++
++} // namespace
++
++static bool s_bridgeConnected = false;
++
++void initWasmBridge()
++      {
++      if (MScore::noGui)
++            return;
++      ms3_js_init_api();
++      if (!s_bridgeConnected) {
++            if (auto* disp = QAbstractEventDispatcher::instance()) {
++                  s_bridgeConnected = true;
++                  QObject::connect(disp, &QAbstractEventDispatcher::awake, &drainWasmHostCommands);
++                  }
++            }
++      }
++
++} // namespace Ms

@@ -1,0 +1,13 @@
+diff --git a/thirdparty/dtl/dtl/Diff.hpp b/thirdparty/dtl/dtl/Diff.hpp
+index 222d9adb72..914ae82faa 100644
+--- a/thirdparty/dtl/dtl/Diff.hpp
++++ b/thirdparty/dtl/dtl/Diff.hpp
+@@ -162,7 +162,7 @@ namespace dtl {
+             return trivial;
+         }
+         
+-        void enableTrivial () const {
++        void enableTrivial () {
+             this->trivial = true;
+         }
+         

@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/appshell_web/view/appmenumodel.cpp b/src/appshell_web/view/appmenumodel.cpp
+index e9f7812dae..95f748a9c5 100644
+--- a/src/appshell_web/view/appmenumodel.cpp
++++ b/src/appshell_web/view/appmenumodel.cpp
+@@ -128,7 +128,6 @@ MenuItem* AppMenuModel::makeEditMenu()
+     MenuItemList editItems {
+         makeMenuItem("undo"),
+         makeMenuItem("redo"),
+-        makeMenuItem(TOGGLE_UNDO_HISTORY_PANEL_CODE),
+         makeSeparator(),
+         makeMenuItem("notation-cut"),
+         makeMenuItem("notation-copy"),
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+index d0ba4a1426..d07b8a7e43 100644
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -20,6 +20,9 @@
+  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "projectactionscontroller.h"
++#ifdef Q_OS_WASM
++#include <emscripten.h>
++#endif
+ 
+ #include <QBuffer>
+ #include <QEventLoop>
+@@ -660,6 +663,17 @@ void ProjectActionsController::newProject()
+     };
+ 
+     if (globalContext()->currentProject()) {
++#ifdef Q_OS_WASM
++        const int confirmed = EM_ASM_INT({
++            return (typeof window !== 'undefined' && typeof window.confirm === 'function')
++                ? (window.confirm("Close the current score and create a new one? Unsaved changes will be lost.") ? 1 : 0)
++                : 1;
++        });
++        if (!confirmed) {
++            return;
++        }
++        globalContext()->setCurrentProject(nullptr);
++#else
+         if (multiInstancesProvider()->isHasAppInstanceWithoutProject()) {
+             multiInstancesProvider()->activateWindowWithoutProject({ "file-new" });
+             return;
+@@ -668,6 +682,7 @@ void ProjectActionsController::newProject()
+         args << "--session-type" << "start-with-new";
+         multiInstancesProvider()->openNewAppInstance(args);
+         return;
++#endif
+     }
+ 
+     Ret ret = interactive()->open(NEW_SCORE_URI).ret;
+diff --git a/src/webbridge/viewer/viewer.html b/src/webbridge/viewer/viewer.html
+index 8fa538c44d..8960dce6c8 100644
+--- a/src/webbridge/viewer/viewer.html
++++ b/src/webbridge/viewer/viewer.html
+@@ -91,10 +91,16 @@
+             updateTestbar();
+             if (typeof cfg.onProjectSaved === 'function') {
+               cfg.onProjectSaved(data);
+-            }
+-            if (window.parent && window.parent !== window) {
++            } else if (window.parent && window.parent !== window) {
+               const copy = data.slice().buffer;
+               window.parent.postMessage({ type: 'ms45:saved', data: copy }, '*', [copy]);
++            } else {
++              const blob = new Blob([data], { type: 'application/x-musescore' });
++              const a = document.createElement('a');
++              a.href = URL.createObjectURL(blob);
++              a.download = 'score.mscz';
++              a.click();
++              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+             }
+           },
+         });
+diff --git a/src/webbridge/webapi.cpp b/src/webbridge/webapi.cpp
+index 708c9a7482..552558a2ab 100644
+--- a/src/webbridge/webapi.cpp
++++ b/src/webbridge/webapi.cpp
+@@ -14,6 +14,8 @@
+ #ifdef MUSE_MODULE_AUDIO
+ #include "audio/internal/platform/web/webaudiodriver.h"
+ #endif
++#include "notation/imasternotation.h"
++#include "notation/iexcerptnotation.h"
+ #include "log.h"
+ 
+ using namespace muse;
+@@ -82,6 +84,13 @@ void WebApi::init()
+             m_currentProject->saveComplited().onReceive(this, [this](const muse::io::path_t& path, project::SaveMode mode) {
+                 onProjectSaved(path, mode);
+             });
++            if (auto master = m_currentProject->masterNotation()) {
++                for (const auto& excerpt : master->excerpts()) {
++                    if (excerpt && excerpt->notation() && !excerpt->notation()->isOpen()) {
++                        master->setExcerptIsOpen(excerpt->notation(), true);
++                    }
++                }
++            }
+         }
+     };
+ 

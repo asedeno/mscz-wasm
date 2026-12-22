@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+//=============================================================================
+//  Drop-in Headless Node.js CLI Wrapper for MuseScore Studio 4.5.2 WebAssembly
+//  SPDX-License-Identifier: MIT
+//=============================================================================
+'use strict';
+
+if (typeof globalThis.navigator === 'undefined') {
+  globalThis.navigator = { languages: ['en-US'], language: 'en-US' };
+} else if (!globalThis.navigator.languages) {
+  Object.defineProperty(globalThis.navigator, 'languages', { value: ['en-US'], configurable: true });
+}
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const distDir = __dirname;
+const hostCwd = process.cwd();
+const rawArgs = process.argv.slice(2);
+
+// Support --grayscale / --opaque convenience flags matching 3.6.2 mscore-cli
+const cliArgs = [];
+let grayscale = false;
+for (const a of rawArgs) {
+  if (a === '--grayscale') {
+    grayscale = true;
+  } else if (a === '--opaque') {
+    // Opaque white background is the default in 4.5.2 PngWriter
+  } else {
+    cliArgs.push(a);
+  }
+}
+if (cliArgs.length === 0) {
+  cliArgs.push('--help');
+}
+
+function ensureMemDir(FS, dirPath) {
+  const parts = dirPath.split('/').filter(Boolean);
+  let cur = '';
+  for (const part of parts) {
+    cur += '/' + part;
+    try { FS.mkdir(cur); } catch (_) {}
+  }
+}
+
+const createMscoreCli = require(path.join(distDir, 'mscore-cli.js'));
+
+createMscoreCli({
+  noInitialRun: true,
+  locateFile: (p) => path.resolve(distDir, p),
+  preRun: [
+    function mountHostFilesystem(Module) {
+      const FS = Module.FS;
+      const NODEFS = Module.NODEFS;
+      const ENV = Module.ENV;
+
+      ensureMemDir(FS, '/__ms45_home');
+      if (ENV) {
+        ENV.HOME = '/__ms45_home';
+        ENV.XDG_CONFIG_HOME = '/__ms45_home/.config';
+        ENV.XDG_DATA_HOME = '/__ms45_home/.local/share';
+        ENV.XDG_CACHE_HOME = '/__ms45_home/.cache';
+        ENV.QT_QPA_PLATFORM = 'headless';
+        ENV.PWD = hostCwd;
+        if (grayscale || process.env.MS45_PNG_GRAYSCALE === '1') {
+          ENV.MS45_PNG_GRAYSCALE = '1';
+        }
+        if (process.env.TMPDIR) {
+          ENV.TMPDIR = process.env.TMPDIR;
+        }
+      }
+
+      const skip = new Set(['dev', 'proc', 'sys', '__ms45_home']);
+      if (process.platform !== 'win32') {
+        for (const entry of fs.readdirSync('/')) {
+          if (skip.has(entry)) continue;
+          const full = '/' + entry;
+          try {
+            if (!fs.lstatSync(full).isDirectory()) continue;
+            ensureMemDir(FS, full);
+            FS.mount(NODEFS, { root: full }, full);
+          } catch (_) {}
+        }
+        try {
+          FS.chdir(hostCwd);
+        } catch (_) {}
+      }
+    },
+  ],
+  print: (text) => process.stdout.write(text + '\n'),
+  printErr: (text) => process.stderr.write(text + '\n'),
+}).then((Module) => {
+  const rc = Module.callMain(cliArgs);
+  process.exit(typeof rc === 'number' ? rc : 0);
+}).catch((err) => {
+  process.stderr.write(`[mscore-cli] Fatal error: ${err && err.stack ? err.stack : err}\n`);
+  process.exit(1);
+});

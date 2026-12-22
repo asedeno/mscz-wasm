@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/exported_functions.cmake b/src/app/exported_functions.cmake
+index cf46b736c3..34d5183146 100644
+--- a/src/app/exported_functions.cmake
++++ b/src/app/exported_functions.cmake
+@@ -1 +1 @@
+-set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_reloadSoundFonts]")
++set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_reloadSoundFonts,_setTheme]")
+diff --git a/src/app/webapi_export.cpp b/src/app/webapi_export.cpp
+index 7f7f90a8ee..250d8dfe30 100644
+--- a/src/app/webapi_export.cpp
++++ b/src/app/webapi_export.cpp
+@@ -16,4 +16,7 @@ void startAudioProcessing() { WebApi::instance()->startAudioProcessing(); }
+ 
+ EMSCRIPTEN_KEEPALIVE
+ void reloadSoundFonts() { WebApi::instance()->reloadSoundFonts(); }
++
++EMSCRIPTEN_KEEPALIVE
++void setTheme(int dark) { WebApi::instance()->setTheme(dark != 0); }
+ }
+diff --git a/src/webbridge/distr/muapi.js b/src/webbridge/distr/muapi.js
+index e4d24d1318..acf08e5ded 100644
+--- a/src/webbridge/distr/muapi.js
++++ b/src/webbridge/distr/muapi.js
+@@ -10,6 +10,9 @@ const MuApi = {
+     startAudioProcessing: MuImpl.startAudioProcessing.bind(MuImpl),
+     installSoundFont: MuImpl.installSoundFont.bind(MuImpl),
+     reloadSoundFonts: MuImpl.reloadSoundFonts.bind(MuImpl),
++
++    // UI Theme
++    setTheme: MuImpl.setTheme.bind(MuImpl),
+ }
+ 
+ async function createMuApi(config) {
+diff --git a/src/webbridge/distr/muimpl.js b/src/webbridge/distr/muimpl.js
+index 60cbbdb338..4a63b7c28c 100644
+--- a/src/webbridge/distr/muimpl.js
++++ b/src/webbridge/distr/muimpl.js
+@@ -109,6 +109,13 @@ const MuImpl = {
+             this.Module._reloadSoundFonts();
+         }
+     },
++
++    setTheme: function(theme) {
++        if (this.Module && typeof this.Module._setTheme === 'function') {
++            const isDark = theme === true || String(theme || '').toLowerCase() === 'dark';
++            this.Module._setTheme(isDark ? 1 : 0);
++        }
++    },
+ };
+ 
+ export default MuImpl;
+diff --git a/src/webbridge/viewer/viewer.html b/src/webbridge/viewer/viewer.html
+index 7119c64a48..8fa538c44d 100644
+--- a/src/webbridge/viewer/viewer.html
++++ b/src/webbridge/viewer/viewer.html
+@@ -101,6 +101,11 @@
+ 
+         await onLoadedDone;
+ 
++        const initialTheme = cfg.theme || params.get('theme');
++        if (initialTheme === 'dark' || initialTheme === 'light') {
++          window.muapi.setTheme(initialTheme);
++        }
++
+         // Unlock WebAudio on first user interaction
+         const unlockAudio = () => {
+           window.muapi.startAudioProcessing();
+@@ -174,6 +179,8 @@
+             } catch (err) {
+               ev.source?.postMessage({ type: 'ms45:error', requestId: msg.requestId, error: String(err) }, '*');
+             }
++          } else if (msg.type === 'mscz:setTheme' && (msg.theme === 'dark' || msg.theme === 'light')) {
++            window.muapi.setTheme(msg.theme);
+           }
+         });
+       } catch (e) {
+diff --git a/src/webbridge/webapi.cpp b/src/webbridge/webapi.cpp
+index d75f7ee252..708c9a7482 100644
+--- a/src/webbridge/webapi.cpp
++++ b/src/webbridge/webapi.cpp
+@@ -161,6 +161,13 @@ void WebApi::reloadSoundFonts()
+ #endif
+ }
+ 
++void WebApi::setTheme(bool dark)
++{
++    if (uiConfiguration()) {
++        uiConfiguration()->setCurrentTheme(dark ? muse::ui::DARK_THEME_CODE : muse::ui::LIGHT_THEME_CODE);
++    }
++}
++
+ void WebApi::onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode)
+ {
+     IF_ASSERT_FAILED(io::File::exists(path)) {
+diff --git a/src/webbridge/webapi.h b/src/webbridge/webapi.h
+index 8f97bc14d5..1c2feca92a 100644
+--- a/src/webbridge/webapi.h
++++ b/src/webbridge/webapi.h
+@@ -7,6 +7,7 @@
+ #include "actions/iactionsdispatcher.h"
+ #include "context/iglobalcontext.h"
+ #include "audio/iaudioconfiguration.h"
++#include "ui/iuiconfiguration.h"
+ 
+ namespace mu::webbridge {
+ class WebApi : public muse::async::Asyncable
+@@ -15,6 +16,7 @@ class WebApi : public muse::async::Asyncable
+     inline static muse::GlobalInject<muse::actions::IActionsDispatcher> dispatcher;
+     inline static muse::GlobalInject<mu::context::IGlobalContext> globalContext;
+     inline static muse::GlobalInject<muse::audio::IAudioConfiguration> audioConfiguration;
++    inline static muse::GlobalInject<muse::ui::IUiConfiguration> uiConfiguration;
+ 
+ public:
+     WebApi() = default;
+@@ -29,6 +31,7 @@ public:
+     void openFileDialog();
+     void startAudioProcessing();
+     void reloadSoundFonts();
++    void setTheme(bool dark);
+ 
+ private:
+     void onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode mode);

@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: MIT
+# Shared Qt 5.15.15 (GPL-2 clean) + Emscripten 4.0.7 WebAssembly toolchain
+# for MuseScore 3.6.x.
+# Build with repo root as context:
+#   podman build -t mscz-wasm-toolchain:qt5-wasm \
+#     -f toolchains/qt5-wasm/Containerfile .
+FROM docker.io/library/debian:trixie
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Enable deb-src so Debian's exact GPL-2-audited Qt 5.15.x tarballs can be
+# fetched and archived for Complete Corresponding Source (CCS).
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends \
+      bison \
+      build-essential \
+      ca-certificates \
+      ccache \
+      cmake \
+      curl \
+      dpkg-dev \
+      file \
+      flex \
+      gawk \
+      git \
+      gperf \
+      ninja-build \
+      nodejs \
+      patch \
+      perl \
+      pkgconf \
+      python3 \
+      unzip \
+      wget \
+      xz-utils \
+      zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install pinned Emscripten SDK 4.0.7 and pre-build the sysroot + ogg/vorbis
+# ports for offline builds.
+RUN git clone --depth 1 --branch 4.0.7 https://github.com/emscripten-core/emsdk.git /opt/emsdk && \
+    cd /opt/emsdk && \
+    ./emsdk install 4.0.7 && \
+    ./emsdk activate 4.0.7 && \
+    /opt/emsdk/upstream/emscripten/embuilder build SYSTEM ogg vorbis && \
+    rm -rf /opt/emsdk/zips /opt/emsdk/.git
+
+ENV EMSDK=/opt/emsdk
+ENV QT_WASM_PREFIX=/opt/qt5-wasm
+ENV PATH="/opt/qt5-wasm/bin:/opt/emsdk/upstream/emscripten:${PATH}"
+
+# Stage Qt 5.15.15 Emscripten 4 patch and clean-room MIT qcanvas2d QPA plugin
+COPY versions/3.6.2/qt-patches /tmp/qt-ctx/qt-patches
+COPY versions/3.6.2/qcanvas2d /tmp/qt-ctx/qcanvas2d
+
+# Fetch Debian Qt 5.15 (qtbase + qtsvg), archive upstream source tarballs into
+# /opt/qt5-wasm/src-archive for GPL-2.0 CCS compliance, remove the GPL-3-only
+# official wasm QPA, and cross-compile static GPL-2 Qt5 + qcanvas2d into
+# /opt/qt5-wasm.
+RUN mkdir -p /tmp/qt-src /tmp/qt-obj/qtbase /tmp/qt-obj/qtsvg /tmp/qt-obj/qcanvas2d /opt/qt5-wasm/src-archive && \
+    cd /tmp/qt-src && \
+    apt-get update && \
+    apt-get source qtbase-opensource-src qtsvg-opensource-src && \
+    cp -a /tmp/qt-src/*.dsc /tmp/qt-src/*.tar.* /opt/qt5-wasm/src-archive/ && \
+    cp -a /tmp/qt-ctx/qt-patches /opt/qt5-wasm/src-archive/ && \
+    mv qtbase-opensource-src-*/ qtbase && \
+    mv qtsvg-opensource-src-*/ qtsvg && \
+    rm -rf /tmp/qt-src/qtbase/src/plugins/platforms/wasm && \
+    test ! -e /tmp/qt-src/qtbase/src/plugins/platforms/wasm && \
+    cd /tmp/qt-src/qtbase && \
+    patch -p1 < /tmp/qt-ctx/qt-patches/01-qtbase-5.15.15-emscripten4-gpl2.patch && \
+    cd /tmp/qt-obj/qtbase && \
+    /tmp/qt-src/qtbase/configure \
+      -xplatform wasm-emscripten \
+      -qpa canvas2d \
+      -prefix /opt/qt5-wasm \
+      -opensource -confirm-license \
+      -static \
+      -release \
+      -no-pch \
+      -no-opengl \
+      -no-dbus \
+      -no-ssl \
+      -no-icu \
+      -no-sql-sqlite \
+      -no-feature-sql \
+      -no-feature-testlib \
+      -no-feature-concurrent \
+      -no-feature-process \
+      -no-feature-printer \
+      -no-feature-printdialog \
+      -no-feature-printpreviewdialog \
+      -no-feature-printpreviewwidget \
+      -qt-zlib \
+      -qt-libpng \
+      -qt-libjpeg \
+      -qt-freetype \
+      -qt-harfbuzz \
+      -qt-pcre \
+      -nomake examples \
+      -nomake tests && \
+    make -j"$(nproc)" && \
+    make install && \
+    cd /tmp/qt-obj/qtsvg && \
+    /opt/qt5-wasm/bin/qmake /tmp/qt-src/qtsvg && \
+    make -j"$(nproc)" && \
+    make install && \
+    cd /tmp/qt-obj/qcanvas2d && \
+    /opt/qt5-wasm/bin/qmake /tmp/qt-ctx/qcanvas2d/qcanvas2d.pro && \
+    make -j"$(nproc)" && \
+    make install && \
+    rm -rf /tmp/qt-ctx /tmp/qt-src /tmp/qt-obj /var/lib/apt/lists/*

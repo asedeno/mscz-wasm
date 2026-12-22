@@ -1,0 +1,276 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/inspector/inspector.cpp b/mscore/inspector/inspector.cpp
+index c9e387038e..66fb5e3dbd 100644
+--- a/mscore/inspector/inspector.cpp
++++ b/mscore/inspector/inspector.cpp
+@@ -121,6 +121,9 @@ Inspector::Inspector(QWidget* parent)
+       oe             = 0;
+       oSameTypes     = true;
+       _score         = 0;
++      _cachedNote    = 0;
++      _cachedRest    = 0;
++      _cachedEmpty   = 0;
+ //      retranslate();
+       setWindowTitle(tr("Inspector"));
+       }
+@@ -134,10 +137,52 @@ void Inspector::retranslate()
+       setWindowTitle(tr("Inspector"));
+       sa->setAccessibleName(tr("Inspector Subwindow"));
+       Score* s = _score;
++      if (ie && isCachedPanel(ie)) {
++            sa->takeWidget();
++            ie = 0;
++            }
++      delete _cachedNote;  _cachedNote  = 0;
++      delete _cachedRest;  _cachedRest  = 0;
++      delete _cachedEmpty; _cachedEmpty = 0;
+       update(0);
+       update(s);
+       }
+ 
++bool Inspector::isCachedPanel(InspectorBase* panel) const
++      {
++      return panel && (panel == _cachedNote || panel == _cachedRest || panel == _cachedEmpty);
++      }
++
++void Inspector::initPanel(InspectorBase* panel)
++      {
++      if (!panel)
++            return;
++      connect(panel, &InspectorBase::elementChanged, this, QOverload<>::of(&Inspector::update), Qt::QueuedConnection);
++      //focus policies were set by hand in each inspector_*.ui. this code just helps keeping them like they are
++      //also fixes mac problem. on Mac Qt::TabFocus doesn't work, but Qt::StrongFocus works
++      QList<QWidget*> widgets = panel->findChildren<QWidget*>();
++      for (int i = 0; i < widgets.size(); i++) {
++            QWidget* currentWidget = widgets.at(i);
++            switch (currentWidget->focusPolicy()) {
++                  case Qt::WheelFocus:
++                  case Qt::StrongFocus:
++                        if (currentWidget->inherits("QComboBox")                  ||
++                            currentWidget->parent()->inherits("QAbstractSpinBox") ||
++                            currentWidget->inherits("QAbstractSpinBox")           ||
++                            currentWidget->inherits("QLineEdit")) ; //leave it like it is
++                        else
++                              currentWidget->setFocusPolicy(Qt::TabFocus);
++                        break;
++                  case Qt::NoFocus:
++                  case Qt::ClickFocus:
++                        currentWidget->setFocusPolicy(Qt::NoFocus);
++                        break;
++                  case Qt::TabFocus:
++                        break;
++                  }
++            }
++      }
++
+ //---------------------------------------------------------
+ //   element
+ //---------------------------------------------------------
+@@ -201,13 +246,43 @@ void Inspector::update(Score* s)
+                         sameSubtypes = false;
+                   }
+             }
+-      if (oe != element() || oSameTypes != sameTypes || (sameTypes && !sameSubtypes)) {
+-            delete ie;
++      bool canReuse = false;
++      if (ie && oSameTypes == sameTypes && (!sameTypes || sameSubtypes)) {
++            if (!element() && qobject_cast<InspectorEmpty*>(ie))
++                  canReuse = true;
++            else if (element() && sameTypes) {
++                  if (element()->type() == ElementType::NOTE && qobject_cast<InspectorNote*>(ie))
++                        canReuse = true;
++                  else if (element()->type() == ElementType::REST
++                           && !toRest(element())->measure()->isMMRest()
++                           && qobject_cast<InspectorRest*>(ie))
++                        canReuse = true;
++                  }
++            }
++      if (canReuse) {
++            oe = element();
++            }
++      else if (oe != element() || oSameTypes != sameTypes || (sameTypes && !sameSubtypes)) {
++            if (isCachedPanel(ie)) {
++                  sa->takeWidget();
++                  ie->setParent(this);
++                  ie->hide();
++                  }
++            else {
++                  delete ie;
++                  }
+             ie  = 0;
+             oe  = element();
+             oSameTypes = sameTypes;
+-            if (!element())
+-                  ie = new InspectorEmpty(this);
++            bool reusedFromCache = false;
++            if (!element()) {
++                  if (!_cachedEmpty) {
++                        _cachedEmpty = new InspectorEmpty(this);
++                        initPanel(_cachedEmpty);
++                        }
++                  ie = _cachedEmpty;
++                  reusedFromCache = true;
++                  }
+             else if (!sameTypes)
+                   ie = new InspectorGroupElement(this);
+             else {
+@@ -232,7 +307,12 @@ void Inspector::update(Score* s)
+                               ie = new InspectorSpacer(this);
+                               break;
+                         case ElementType::NOTE:
+-                              ie = new InspectorNote(this);
++                              if (!_cachedNote) {
++                                    _cachedNote = new InspectorNote(this);
++                                    initPanel(_cachedNote);
++                                    }
++                              ie = _cachedNote;
++                              reusedFromCache = true;
+                               break;
+                         case ElementType::ACCIDENTAL:
+                               ie = new InspectorAccidental(this);
+@@ -240,8 +320,14 @@ void Inspector::update(Score* s)
+                         case ElementType::REST:
+                               if (toRest(element())->measure()->isMMRest())
+                                     ie = new InspectorMMRest(this);
+-                              else
+-                                    ie = new InspectorRest(this);
++                              else {
++                                    if (!_cachedRest) {
++                                          _cachedRest = new InspectorRest(this);
++                                          initPanel(_cachedRest);
++                                          }
++                                    ie = _cachedRest;
++                                    reusedFromCache = true;
++                                    }
+                               break;
+                         case ElementType::CLEF:
+                               ie = new InspectorClef(this);
+@@ -399,32 +485,11 @@ void Inspector::update(Score* s)
+                               break;
+                         }
+                   }
+-            connect(ie, &InspectorBase::elementChanged, this, QOverload<>::of(&Inspector::update), Qt::QueuedConnection);
+-            sa->setWidget(ie);      // will destroy previous set widget
+-
+-            //focus policies were set by hand in each inspector_*.ui. this code just helps keeping them like they are
+-            //also fixes mac problem. on Mac Qt::TabFocus doesn't work, but Qt::StrongFocus works
+-            QList<QWidget*> widgets = ie->findChildren<QWidget*>();
+-            for (int i = 0; i < widgets.size(); i++) {
+-                  QWidget* currentWidget = widgets.at(i);
+-                  switch (currentWidget->focusPolicy()) {
+-                        case Qt::WheelFocus:
+-                        case Qt::StrongFocus:
+-                              if (currentWidget->inherits("QComboBox")                  ||
+-                                  currentWidget->parent()->inherits("QAbstractSpinBox") ||
+-                                  currentWidget->inherits("QAbstractSpinBox")           ||
+-                                  currentWidget->inherits("QLineEdit")) ; //leave it like it is
+-                              else
+-                                   currentWidget->setFocusPolicy(Qt::TabFocus);
+-                              break;
+-                        case Qt::NoFocus:
+-                        case Qt::ClickFocus:
+-                                    currentWidget->setFocusPolicy(Qt::NoFocus);
+-                              break;
+-                        case Qt::TabFocus:
+-                              break;
+-                        }
+-                  }
++            if (ie && !reusedFromCache)
++                  initPanel(ie);
++            sa->setWidget(ie);
++            if (ie)
++                  ie->show();
+             }
+       if (ie)
+             ie->setElement();
+diff --git a/mscore/inspector/inspector.h b/mscore/inspector/inspector.h
+index d5e50a396b..5d4ac0693b 100644
+--- a/mscore/inspector/inspector.h
++++ b/mscore/inspector/inspector.h
+@@ -392,6 +392,12 @@ class Inspector : public QDockWidget {
+                               // within the inspector itself
+       Element* oe;
+       bool oSameTypes;
++      InspectorBase* _cachedNote;
++      InspectorBase* _cachedRest;
++      InspectorBase* _cachedEmpty;
++
++      void initPanel(InspectorBase* panel);
++      bool isCachedPanel(InspectorBase* panel) const;
+ 
+    public slots:
+       void update();
+diff --git a/mscore/inspector/inspectorBase.cpp b/mscore/inspector/inspectorBase.cpp
+index 7254649360..d6fa0480b6 100644
+--- a/mscore/inspector/inspectorBase.cpp
++++ b/mscore/inspector/inspectorBase.cpp
+@@ -337,6 +337,11 @@ void InspectorBase::checkDifferentValues(const InspectorItem& ii)
+       bool valuesAreDifferent = false;
+       QColor c(Ms::preferences.getColor(preferences.isThemeDark() ? PREF_UI_INSPECTOR_STYLED_TEXT_COLOR_DARK : PREF_UI_INSPECTOR_STYLED_TEXT_COLOR_LIGHT));
+ 
++      auto applyStyleSheet = [](QWidget* w, const QString& ss) {
++            if (w && w->styleSheet() != ss)
++                  w->setStyleSheet(ss);
++            };
++
+       if (inspector->el()->size() > 1) {
+             Pid id      = ii.t;
+             QVariant val = getValue(ii);
+@@ -351,7 +356,7 @@ void InspectorBase::checkDifferentValues(const InspectorItem& ii)
+                   if (valuesAreDifferent)
+                         break;
+                   }
+-            ii.w->setStyleSheet(valuesAreDifferent ? QString("* { color: %1; } QToolTip { color: palette(tooltiptext); }").arg(c.name()) : " ");
++            applyStyleSheet(ii.w, valuesAreDifferent ? QString("* { color: %1; } QToolTip { color: palette(tooltiptext); }").arg(c.name()) : " ");
+             }
+ 
+       //deal with reset if only one element, or if values are the same
+@@ -362,16 +367,16 @@ void InspectorBase::checkDifferentValues(const InspectorItem& ii)
+ 
+             switch (styledValue) {
+                   case PropertyFlags::STYLED:
+-                        ii.w->setStyleSheet(QString("* { color: %1; } QToolTip { color: palette(tooltiptext); }").arg(c.name()));
++                        applyStyleSheet(ii.w, QString("* { color: %1; } QToolTip { color: palette(tooltiptext); }").arg(c.name()));
+                         enableReset = false;
+                         break;
+                   case PropertyFlags::UNSTYLED:
+-                        ii.w->setStyleSheet(" ");
++                        applyStyleSheet(ii.w, " ");
+                         enableReset = true;
+                         break;
+                   case PropertyFlags::NOSTYLE:
+                         enableReset = !isDefault(ii);
+-                        ii.w->setStyleSheet(" ");
++                        applyStyleSheet(ii.w, " ");
+                         break;
+                   }
+             }
+diff --git a/mscore/inspector/inspectorNote.cpp b/mscore/inspector/inspectorNote.cpp
+index d7ced7840b..95c283f2e1 100644
+--- a/mscore/inspector/inspectorNote.cpp
++++ b/mscore/inspector/inspectorNote.cpp
+@@ -151,8 +151,10 @@ void InspectorNote::setElement()
+       InspectorElementBase::setElement();
+ 
+       //must be placed after InspectorBase::setElement() cause the last one sets resetButton enability
+-      if (note->staffType()->group() == StaffGroup::STANDARD)
++      if (note->staffType()->group() == StaffGroup::STANDARD) {
++            n.noteHeadScheme->setEnabled(true);
+             noteHeadSchemeChanged(n.noteHeadScheme->currentIndex());
++            }
+       else {
+             n.noteHeadScheme->setEnabled(false);
+             n.resetNoteHeadScheme->setEnabled(false);
+@@ -164,10 +166,8 @@ void InspectorNote::setElement()
+       s.leadingSpace->setEnabled(nograce);
+       s.resetLeadingSpace->setEnabled(nograce && s.leadingSpace->value());
+ 
+-      if (!n.fixed->isChecked())
+-            n.fixedLine->setEnabled(false);
+-      if (!n.play->isChecked())
+-            n.playWidget->setVisible(false);
++      n.fixedLine->setEnabled(n.fixed->isChecked());
++      n.playWidget->setVisible(n.play->isChecked());
+       }
+ 
+ //---------------------------------------------------------

@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/internal/guiapp.cpp b/src/app/internal/guiapp.cpp
+index a16388a73e..15720e496a 100644
+--- a/src/app/internal/guiapp.cpp
++++ b/src/app/internal/guiapp.cpp
+@@ -369,7 +369,11 @@ muse::modularity::ContextPtr GuiApp::setupNewContext()
+ 
+     QQmlApplicationEngine* engine = muse::modularity::globalIoc()->resolve<muse::ui::IUiEngine>("app")->qmlAppEngine();
+ 
++#if defined(Q_OS_WASM)
++    QString path = QString(":/qml/Main.qml");
++#else
+     QString path = QString(":/qt/qml/MuseScore/AppShell/platform/%1/Main.qml").arg(platform);
++#endif
+     QQmlComponent component = QQmlComponent(engine, path);
+     if (!component.isReady()) {
+         LOGE() << "Failed to load main qml file, err: " << component.errorString();
+@@ -404,7 +408,9 @@ muse::modularity::ContextPtr GuiApp::setupNewContext()
+     // https://github.com/musescore/MuseScore/issues/29630
+     // Transparency will be removed after the page loads.
+     m_window = dynamic_cast<QQuickWindow*>(obj);
++#ifndef Q_OS_WASM
+     m_window->setOpacity(0.01);
++#endif
+     m_window->setVisible(true);
+ 
+     startupScenario()->runAfterSplashScreen();
+diff --git a/src/project/internal/convertfiletoscoreservice.cpp b/src/project/internal/convertfiletoscoreservice.cpp
+index 8b58441842..c43ad63b48 100644
+--- a/src/project/internal/convertfiletoscoreservice.cpp
++++ b/src/project/internal/convertfiletoscoreservice.cpp
+@@ -138,13 +138,15 @@ void ConvertFileToScoreService::init()
+     m_config.audio2score.link.allowedSources = LinkSource::YouTube | LinkSource::AudioCom;
+ 
+     //! NOTE: prefetch and cache convert config
+-    museScoreComService()->convert()->fetchConfig().onResolve(this, [this](const RetVal<ConvertConfig>& config) {
+-        if (!config.ret) {
+-            LOGE() << "Could not prefetch convert config: " << config.ret.toString();
+-        } else {
+-            m_config = config.val;
+-        }
+-    });
++    if (museScoreComService() && museScoreComService()->convert()) {
++        museScoreComService()->convert()->fetchConfig().onResolve(this, [this](const RetVal<ConvertConfig>& config) {
++            if (!config.ret) {
++                LOGE() << "Could not prefetch convert config: " << config.ret.toString();
++            } else {
++                m_config = config.val;
++            }
++        });
++    }
+ 
+     multiwindowsProvider()->resourceChanged().onReceive(this, [this](const std::string& resourceName) {
+         if (resourceName == WATCHED_CONVERTS_RESOURCE_NAME && !m_isSaving) {
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+index 4eb1388849..d87f557ec3 100644
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -826,6 +826,16 @@ bool ProjectActionsController::saveProject(SaveMode saveMode, SaveLocationType s
+ 
+     INotationProjectPtr project = currentNotationProject();
+ 
++#ifdef Q_OS_WASM
++    if (saveMode == SaveMode::Save) {
++        muse::io::path_t webPath = project->path();
++        if (webPath.empty() || project->isNewlyCreated()) {
++            webPath = "/mu/temp/current.mscz";
++        }
++        return saveProjectAt(SaveLocation(SaveLocationType::Local, webPath), saveMode, force);
++    }
++#endif
++
+     const bool isExistingSave = saveMode == SaveMode::Save && !project->isNewlyCreated();
+     const bool wantNewCloudSave = saveLocationType == SaveLocationType::Cloud && !project->isCloudProject();
+     if (isExistingSave && !wantNewCloudSave) {
+diff --git a/src/web/appjs/distr/muapi.js b/src/web/appjs/distr/muapi.js
+index d86522382b..16e8352aaa 100644
+--- a/src/web/appjs/distr/muapi.js
++++ b/src/web/appjs/distr/muapi.js
+@@ -4,9 +4,10 @@ const DEFAULT_SOUNDFONT = "sound/MS%20Basic.sf3"
+ 
+ const MuApi = {
+ 
+-    // Load score
+-    loadScoreFile: MuImpl.loadScoreFile,
+-    loadScoreData: MuImpl.loadScoreData,
++    // Load / save score
++    loadScoreFile: MuImpl.loadScoreFile.bind(MuImpl),
++    loadScoreData: MuImpl.loadScoreData.bind(MuImpl),
++    saveScoreData: MuImpl.saveScoreData.bind(MuImpl),
+ 
+     // Start audio
+     startAudioProcessing: MuImpl.startAudioProcessing.bind(MuImpl),
+diff --git a/src/web/appjs/distr/muimpl.js b/src/web/appjs/distr/muimpl.js
+index fb300b5e99..5caea8bbf8 100644
+--- a/src/web/appjs/distr/muimpl.js
++++ b/src/web/appjs/distr/muimpl.js
+@@ -113,6 +113,11 @@ const MuImpl = {
+ 
+             soundFont: opt.soundFont,
+ 
++            locateFile: function(path, prefix) {
++                const v = new URLSearchParams(window.location.search).get('v');
++                return (prefix || '') + path + (v ? `?v=${encodeURIComponent(v)}` : '');
++            },
++
+             // called from cpp
+             onStartApp: this._onStartApp.bind(this)
+         }
+@@ -155,8 +160,12 @@ const MuImpl = {
+         this.Module._free(ptr);
+     },
+ 
++    saveScoreData: function() {
++        this.Module._save();
++    },
++
+     startAudioProcessing: async function() {
+-        if (this.Module.driver.inited) {
++        if (this.Module.driver && this.Module.driver.inited) {
+             this.Module._startAudioProcessing()
+         } else {
+             console.log("driver not inited, start audio will be later")
+diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
+index 23258b3aa7..91f1694196 100644
+--- a/src/web/appjs/viewer/viewer.html
++++ b/src/web/appjs/viewer/viewer.html
+@@ -101,7 +101,7 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+           }   
+         })
+ 
+-        document.addEventListener('click', window.muapi.startAudioProcessing, { once: true });
++        document.addEventListener('pointerdown', window.muapi.startAudioProcessing, { once: true, capture: true });
+     } catch (e) {
+         console.error(e);
+         console.error(e.stack);
+diff --git a/src/web/appshell/internal/istartupscenario.h b/src/web/appshell/internal/istartupscenario.h
+index aac01ae28f..62b990e03e 100644
+--- a/src/web/appshell/internal/istartupscenario.h
++++ b/src/web/appshell/internal/istartupscenario.h
+@@ -43,7 +43,7 @@ public:
+     virtual const project::ProjectFile& startupScoreFile() const = 0;
+     virtual void setStartupScoreFile(const std::optional<project::ProjectFile>& file) = 0;
+ 
+-    virtual muse::async::Promise<muse::Ret> runOnSplashScreen() = 0;
++    virtual void runOnSplashScreen() = 0;
+     virtual void runAfterSplashScreen() = 0;
+     virtual bool startupCompleted() const = 0;
+ };
+diff --git a/src/web/appshell/internal/startupscenario.cpp b/src/web/appshell/internal/startupscenario.cpp
+index 7c7cf0ebac..84ac189d63 100644
+--- a/src/web/appshell/internal/startupscenario.cpp
++++ b/src/web/appshell/internal/startupscenario.cpp
+@@ -47,11 +47,8 @@ void StartupScenario::setStartupScoreFile(const std::optional<project::ProjectFi
+     NOT_IMPLEMENTED;
+ }
+ 
+-muse::async::Promise<Ret> StartupScenario::runOnSplashScreen()
++void StartupScenario::runOnSplashScreen()
+ {
+-    return async::make_promise<Ret>([](auto resolve) {
+-        return resolve(muse::make_ok());
+-    });
+ }
+ 
+ void StartupScenario::runAfterSplashScreen()
+diff --git a/src/web/appshell/internal/startupscenario.h b/src/web/appshell/internal/startupscenario.h
+index 2c26151991..3e289770fc 100644
+--- a/src/web/appshell/internal/startupscenario.h
++++ b/src/web/appshell/internal/startupscenario.h
+@@ -42,7 +42,7 @@ public:
+     const project::ProjectFile& startupScoreFile() const override;
+     void setStartupScoreFile(const std::optional<project::ProjectFile>& file) override;
+ 
+-    muse::async::Promise<muse::Ret> runOnSplashScreen() override;
++    void runOnSplashScreen() override;
+     void runAfterSplashScreen() override;
+     bool startupCompleted() const override;
+ 
+diff --git a/src/web/appshell/qml/AppMenuBar.qml b/src/web/appshell/qml/AppMenuBar.qml
+index e645af27e2..f1379ebec4 100644
+--- a/src/web/appshell/qml/AppMenuBar.qml
++++ b/src/web/appshell/qml/AppMenuBar.qml
+@@ -115,7 +115,9 @@ ListView {
+     delegate: FlatButton {
+         id: radioButtonDelegate
+ 
+-        property var item: model ? model.itemRole : null
++        required property var item
++        required property int index
++
+         property string menuId: Boolean(item) ? item.id : ""
+         property string title: Boolean(item) ? item.title : ""
+         property string titleWithMnemonicUnderline: Boolean(item) ? item.titleWithMnemonicUnderline : ""
+diff --git a/src/web/appshell/view/appmenumodel.cpp b/src/web/appshell/view/appmenumodel.cpp
+index 96a438f82f..d061a423ab 100644
+--- a/src/web/appshell/view/appmenumodel.cpp
++++ b/src/web/appshell/view/appmenumodel.cpp
+@@ -114,6 +114,9 @@ MenuItem* AppMenuModel::makeMenuItem(const ActionCode& actionCode, MenuItemRole
+ muse::uicomponents::MenuItem* AppMenuModel::makeFileMenu()
+ {
+     MenuItemList fileItems {
++        makeMenuItem("file-new"),
++        makeMenuItem("file-open"),
++        makeSeparator(),
+         makeMenuItem("file-save")
+     };
+ 

@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Build MuseScore Studio 4.5.2 (v4.5.2) native single-threaded WebAssembly:
+#   1. Headless Node.js CLI & pure-MEMFS render daemon (out-cli/)
+#   2. Interactive browser GUI + FluidSynth WebAudio playback (out-web/)
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BUILD_DIR="${BUILD_DIR:-/build}"
+SRC_DIR="${SRC_DIR:-${BUILD_DIR}/src}"
+WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}}"
+PATCH_DIR="${PATCH_DIR:-${WORK_DIR}/patches}"
+QHEADLESS_DIR="${QHEADLESS_DIR:-${WORK_DIR}/../../shared/qheadless}"
+OUT_CLI_DIR="${OUT_CLI_DIR:-${BUILD_DIR}/out-cli}"
+OUT_WEB_DIR="${OUT_WEB_DIR:-${BUILD_DIR}/out-web}"
+BUILD_CLI="${BUILD_CLI:-1}"
+BUILD_WEB="${BUILD_WEB:-1}"
+ENABLE_AUDIO="${MUSE_WEB_ENABLE_AUDIO:-ON}"
+JOBS="${JOBS:-$(nproc --all)}"
+
+EMSDK_ENV="${EMSDK_ENV:-${EMSDK:-/opt/emsdk}/emsdk_env.sh}"
+if ! command -v emcc >/dev/null 2>&1 && [ -f "${EMSDK_ENV}" ]; then
+    # shellcheck source=/dev/null
+    source "${EMSDK_ENV}"
+fi
+
+export QT_HOST_PATH="${QT_HOST_PATH:-/opt/qt/6.10.2/gcc_64}"
+export QT_ROOT_DIR="${QT_ROOT_DIR:-/opt/qt/6.10.2/wasm_singlethread}"
+export CMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
+export CMAKE_TOOLCHAIN_FILE="${QT_ROOT_DIR}/lib/cmake/Qt6/qt.toolchain.cmake"
+export CCACHE_DIR="${CCACHE_DIR:-${BUILD_DIR}/ccache}"
+mkdir -p "${CCACHE_DIR}"
+
+echo "=== Toolchain versions ==="
+emcc --version
+cmake --version
+ninja --version
+echo "QT_ROOT_DIR=${QT_ROOT_DIR}"
+echo "QT_HOST_PATH=${QT_HOST_PATH}"
+echo "JOBS=${JOBS}"
+
+cd "${SRC_DIR}"
+
+# Apply patches idempotently
+if [ -d "${PATCH_DIR}" ]; then
+    for p in "${PATCH_DIR}"/*.patch; do
+        [ -f "$p" ] || continue
+        if patch -p1 --dry-run --reverse --silent < "$p" >/dev/null 2>&1; then
+            echo "Patch already applied: $(basename "$p")"
+        else
+            echo "Applying patch: $(basename "$p")"
+            patch -p1 < "$p"
+        fi
+    done
+fi
+
+if [ "${BUILD_CLI}" = "1" ]; then
+    echo "=== Configure headless mscore-cli (v4.5.2, wasm-cli) ==="
+    mkdir -p "${BUILD_DIR}/build-cli" "${OUT_CLI_DIR}"
+    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}/build-cli" \
+        -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
+        -DQT_HOST_PATH="${QT_HOST_PATH}" \
+        -DMUSESCORE_BUILD_CONFIGURATION="wasm-cli" \
+        -DMUSE_APP_BUILD_MODE="release" \
+        -DMUSESCORE_REVISION="v4.5.2" \
+        -DQHEADLESS_DIR="${QHEADLESS_DIR}" \
+        -DMUSE_COMPILE_USE_CCACHE=ON \
+        -DMUSE_COMPILE_USE_UNITY=ON
+
+    echo "=== Build headless mscore-cli (jobs=${JOBS}) ==="
+    ninja -C "${BUILD_DIR}/build-cli" -j "${JOBS}" MuseScoreStudio
+
+    echo "=== Collect mscore-cli artifacts ==="
+    cp -f "${BUILD_DIR}/build-cli/public_html/mscore-cli.js" "${OUT_CLI_DIR}/"
+    cp -f "${BUILD_DIR}/build-cli/public_html/mscore-cli.wasm" "${OUT_CLI_DIR}/"
+    if [ -f "${WORK_DIR}/cli/mscore-cli" ]; then
+        cp -f "${WORK_DIR}/cli/mscore-cli" "${OUT_CLI_DIR}/mscore-cli"
+        chmod +x "${OUT_CLI_DIR}/mscore-cli"
+    fi
+    if [ -f "${WORK_DIR}/notices/generate_notices.py" ]; then
+        python3 "${WORK_DIR}/notices/generate_notices.py" "${SRC_DIR}" "${WORK_DIR}" "${OUT_CLI_DIR}"
+    fi
+    ls -lah "${OUT_CLI_DIR}"
+fi
+
+if [ "${BUILD_WEB}" = "1" ]; then
+    echo "=== Configure app-web (v4.5.2, audio=${ENABLE_AUDIO}) ==="
+    mkdir -p "${BUILD_DIR}/build-web" "${OUT_WEB_DIR}"
+    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}/build-web" \
+        -GNinja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
+        -DQT_HOST_PATH="${QT_HOST_PATH}" \
+        -DMUSESCORE_BUILD_CONFIGURATION="app-web" \
+        -DMUSE_APP_BUILD_MODE="release" \
+        -DMUSESCORE_REVISION="v4.5.2" \
+        -DMUSE_WEB_ENABLE_AUDIO="${ENABLE_AUDIO}" \
+        -DMUSE_COMPILE_USE_CCACHE=ON \
+        -DMUSE_COMPILE_USE_UNITY=ON
+
+    echo "=== Build app-web (jobs=${JOBS}) ==="
+    ninja -C "${BUILD_DIR}/build-web" -j "${JOBS}" MuseScoreStudio
+
+    echo "=== Collect app-web artifacts ==="
+    rm -rf "${OUT_WEB_DIR:?}"/*
+    cp -a "${BUILD_DIR}/build-web/public_html/." "${OUT_WEB_DIR}/"
+    mkdir -p "${OUT_WEB_DIR}/sound"
+    if [ -f "${SRC_DIR}/share/sound/MS Basic.sf3" ]; then
+        cp -f "${SRC_DIR}/share/sound/MS Basic.sf3" "${OUT_WEB_DIR}/sound/MS Basic.sf3"
+    fi
+    if [ -f "${WORK_DIR}/notices/generate_notices.py" ]; then
+        python3 "${WORK_DIR}/notices/generate_notices.py" "${SRC_DIR}" "${WORK_DIR}" "${OUT_WEB_DIR}"
+    fi
+    ls -lah "${OUT_WEB_DIR}" "${OUT_WEB_DIR}/sound"
+fi

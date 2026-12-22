@@ -1,0 +1,14 @@
+{
+  "version": "3.6.2",
+  "upstream_repo": "https://github.com/musescore/MuseScore.git",
+  "upstream_ref": "v3.6.2",
+  "revision": "3543170",
+  "license": "GPL-2.0-only",
+  "toolchain": "qt5-wasm",
+  "adapter": "ms3",
+  "run_job_symbol": "_ms3_daemon_run_job",
+  "outputs": {
+    "cli": "out",
+    "web": "out"
+  }
+}

@@ -1,0 +1,325 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/libmscore/chordlist.cpp b/libmscore/chordlist.cpp
+index 31e6b45f98..5e24b013dc 100644
+--- a/libmscore/chordlist.cpp
++++ b/libmscore/chordlist.cpp
+@@ -1811,7 +1811,10 @@ bool ChordList::read(const QString& name)
+ //      qDebug("ChordList::read <%s>", qPrintable(name));
+       QString path;
+       QFileInfo ftest(name);
+-      if (ftest.isAbsolute())
++      if (MScore::noGui && (ftest.isAbsolute() || name.contains(QLatin1String("..")))) {
++            path = QString("%1styles/%2").arg(MScore::globalShare(), ftest.fileName());
++            }
++      else if (ftest.isAbsolute())
+             path = name;
+       else {
+ #if defined(Q_OS_IOS)
+diff --git a/libmscore/figuredbass.cpp b/libmscore/figuredbass.cpp
+index 747b22cabe..d70b59eef8 100644
+--- a/libmscore/figuredbass.cpp
++++ b/libmscore/figuredbass.cpp
+@@ -1643,6 +1643,8 @@ bool FiguredBass::readConfigFile(const QString& fileName)
+ #endif
+             g_FBFonts.clear();
+             }
++      else if (MScore::noGui && !fileName.startsWith(QLatin1String(":/")))
++            return false;
+       else
+             path = fileName;
+ 
+diff --git a/libmscore/image.cpp b/libmscore/image.cpp
+index 0afaa52921..2c83f68a75 100644
+--- a/libmscore/image.cpp
++++ b/libmscore/image.cpp
+@@ -303,6 +303,8 @@ void Image::read(XmlReader& e)
+ 
+ bool Image::load(const QString& ss)
+       {
++      if (MScore::noGui)
++            return false;
+       qDebug("Image::load <%s>", qPrintable(ss));
+       QString path(ss);
+       // if file path is relative, prepend score path
+diff --git a/libmscore/score.cpp b/libmscore/score.cpp
+index e74cdc6e7d..5782241d67 100644
+--- a/libmscore/score.cpp
++++ b/libmscore/score.cpp
+@@ -339,7 +339,10 @@ Score::~Score()
+ 
+       qDeleteAll(_parts);
+       qDeleteAll(_staves);
+-//      qDeleteAll(_pages);         // TODO: check
++      if (!isMaster()) {
++            qDeleteAll(_pages);
++            _pages.clear();
++            }
+       _masterScore = 0;
+ 
+       imageStore.clearUnused();
+diff --git a/libmscore/scorefile.cpp b/libmscore/scorefile.cpp
+index 230fa440e5..19ea4f0e6d 100644
+--- a/libmscore/scorefile.cpp
++++ b/libmscore/scorefile.cpp
+@@ -695,8 +695,11 @@ bool Score::saveFile(QFileInfo& info)
+             return false;
+             }
+       saveFile(&fp, false, false);
++      const bool ok = fp.flush() && (fp.error() == QFile::NoError);
+       fp.close();
+-      return true;
++      if (!ok)
++            QFile::remove(info.filePath());
++      return ok;
+       }
+ 
+ //---------------------------------------------------------
+@@ -832,6 +835,14 @@ QString readRootFile(MQZipReader* uz, QList<QString>& images)
+ //    return false on error
+ //---------------------------------------------------------
+ 
++namespace {
++static QByteArray s_activeCompressedXmlBuffer;
++struct ScopedActiveXmlBuffer {
++      explicit ScopedActiveXmlBuffer(const QByteArray& buf) { s_activeCompressedXmlBuffer = buf; }
++      ~ScopedActiveXmlBuffer() { s_activeCompressedXmlBuffer.clear(); }
++      };
++}
++
+ Score::FileError MasterScore::loadCompressedMsc(QIODevice* io, bool ignoreVersionError)
+       {
+       MQZipReader uz(io);
+@@ -842,11 +853,22 @@ Score::FileError MasterScore::loadCompressedMsc(QIODevice* io, bool ignoreVersio
+             return FileError::FILE_NO_ROOTFILE;
+ 
+       //
+-      // load images
++      // load images (bounded to prevent zip-bomb archive amplification)
+       //
+       if (!MScore::noImages) {
++            constexpr int MAX_ARCHIVE_IMAGES = 256;
++            constexpr qint64 MAX_ARCHIVE_IMAGE_BYTES = 128LL * 1024 * 1024;
++            int imgCount = 0;
++            qint64 imgBytes = 0;
+             foreach(const QString& s, sl) {
++                  if (++imgCount > MAX_ARCHIVE_IMAGES)
++                        break;
+                   QByteArray dbuf = uz.fileData(s);
++                  if (dbuf.isEmpty())
++                        continue;
++                  imgBytes += dbuf.size();
++                  if (imgBytes > MAX_ARCHIVE_IMAGE_BYTES)
++                        break;
+                   imageStore.add(s, dbuf);
+                   }
+             }
+@@ -861,7 +883,10 @@ Score::FileError MasterScore::loadCompressedMsc(QIODevice* io, bool ignoreVersio
+                         }
+                   }
+             }
++      if (dbuf.isEmpty())
++            return FileError::FILE_CORRUPTED;
+ 
++      ScopedActiveXmlBuffer activeBufGuard(dbuf);
+       XmlReader e(dbuf);
+       e.setDocName(masterScore()->fileInfo()->completeBaseName());
+ 
+@@ -1119,6 +1144,8 @@ QByteArray MasterScore::readCompressedToBuffer()
+ 
+ QByteArray MasterScore::readToBuffer()
+       {
++      if (!s_activeCompressedXmlBuffer.isEmpty())
++            return s_activeCompressedXmlBuffer;
+       QByteArray ba;
+       QString cs  = info.suffix();
+ 
+diff --git a/libmscore/stafftype.cpp b/libmscore/stafftype.cpp
+index 4f7df9bcfc..3f7214b5c3 100644
+--- a/libmscore/stafftype.cpp
++++ b/libmscore/stafftype.cpp
+@@ -1194,6 +1194,8 @@ bool StaffType::readConfigFile(const QString& fileName)
+             _durationFonts.clear();
+             _fretFonts.clear();
+             }
++      else if (MScore::noGui && !fileName.startsWith(QLatin1String(":/")))
++            return false;
+       else
+             path = fileName;
+ 
+diff --git a/libmscore/xmlreader.cpp b/libmscore/xmlreader.cpp
+index 1c5665f6dc..2fb9c08699 100644
+--- a/libmscore/xmlreader.cpp
++++ b/libmscore/xmlreader.cpp
+@@ -351,6 +351,10 @@ void XmlReader::checkTuplets()
+ 
+ void XmlReader::htmlToString(int level, QString* s)
+       {
++      if (level > 64) {
++            skipCurrentElement();
++            return;
++            }
+       *s += QString("<%1").arg(name().toString());
+       for (const QXmlStreamAttribute& a : attributes())
+             *s += QString(" %1=\"%2\"").arg(a.name().toString(), a.value().toString());
+diff --git a/thirdparty/qzip/qzip.cpp b/thirdparty/qzip/qzip.cpp
+index 41d972f84b..ef8631c0bd 100644
+--- a/thirdparty/qzip/qzip.cpp
++++ b/thirdparty/qzip/qzip.cpp
+@@ -121,6 +121,65 @@ static void writeMSDosDate(uchar *dest, const QDateTime& dt)
+     }
+ }
+ 
++static constexpr quint32 MAX_ZIP_ENTRY_BYTES = 128U * 1024U * 1024U; // 128 MiB cap per entry
++
++static int inflateBounded(QByteArray *out, const Bytef *source, quint32 sourceLen,
++                          quint32 sizeHint, quint32 maxOutBytes)
++{
++    out->clear();
++    if (sizeHint > maxOutBytes)
++        return Z_MEM_ERROR;
++
++    z_stream stream;
++    memset(&stream, 0, sizeof(stream));
++    stream.next_in = const_cast<Bytef*>(source);
++    stream.avail_in = static_cast<uInt>(sourceLen);
++    if (static_cast<quint32>(stream.avail_in) != sourceLen)
++        return Z_BUF_ERROR;
++
++    int err = inflateInit2(&stream, -MAX_WBITS);
++    if (err != Z_OK)
++        return err;
++
++    const quint32 initialCap = qMax<quint32>(4096U, qMin<quint32>(sizeHint, 8U * 1024U * 1024U));
++    out->resize(static_cast<int>(initialCap));
++    quint32 written = 0;
++
++    for (;;) {
++        if (written >= static_cast<quint32>(out->size())) {
++            if (written >= maxOutBytes) {
++                inflateEnd(&stream);
++                out->clear();
++                return Z_MEM_ERROR;
++            }
++            const quint64 doubled = static_cast<quint64>(out->size()) * 2ULL;
++            const quint32 nextCap = static_cast<quint32>(qMin<quint64>(doubled, maxOutBytes));
++            out->resize(static_cast<int>(nextCap));
++        }
++
++        stream.next_out = reinterpret_cast<Bytef*>(out->data() + written);
++        stream.avail_out = static_cast<uInt>(static_cast<quint32>(out->size()) - written);
++
++        err = ::inflate(&stream, Z_NO_FLUSH);
++        written = static_cast<quint32>(stream.total_out);
++
++        if (err == Z_STREAM_END) {
++            out->resize(static_cast<int>(written));
++            return inflateEnd(&stream);
++        }
++        if (err != Z_OK && err != Z_BUF_ERROR) {
++            inflateEnd(&stream);
++            out->clear();
++            return err == Z_NEED_DICT ? Z_DATA_ERROR : err;
++        }
++        if (stream.avail_in == 0 && stream.avail_out > 0) {
++            inflateEnd(&stream);
++            out->clear();
++            return Z_DATA_ERROR;
++        }
++    }
++}
++
+ static int inflate(Bytef *dest, ulong *destLen, const Bytef *source, ulong sourceLen)
+ {
+     z_stream stream;
+@@ -946,59 +1005,53 @@ QByteArray MQZipReader::fileData(const QString &fileName) const
+     }
+ 
+     ushort general_purpose_bits = readUShort(header.h.general_purpose_bits);
+-    int compressed_size = readUInt(header.h.compressed_size);
+-    int uncompressed_size = readUInt(header.h.uncompressed_size);
+-    int start = readUInt(header.h.offset_local_header);
+-    //qDebug("uncompressing file %d: local header at %d", i, start);
++    quint32 compressed_size = readUInt(header.h.compressed_size);
++    quint32 uncompressed_size = readUInt(header.h.uncompressed_size);
++    quint32 start = readUInt(header.h.offset_local_header);
+ 
+-    d->device->seek(start);
++    if (compressed_size > MAX_ZIP_ENTRY_BYTES || uncompressed_size > MAX_ZIP_ENTRY_BYTES) {
++        qWarning("QZip: entry '%s' exceeds %u-byte safety limit (compressed=%u, uncompressed=%u)",
++                 fileName.toUtf8().constData(), MAX_ZIP_ENTRY_BYTES, compressed_size, uncompressed_size);
++        return QByteArray();
++    }
++
++    if (!d->device->seek(start))
++        return QByteArray();
+     LocalFileHeader lh;
+-    d->device->read((char *)&lh, sizeof(LocalFileHeader));
++    if (d->device->read((char *)&lh, sizeof(LocalFileHeader)) != int(sizeof(LocalFileHeader)))
++        return QByteArray();
+     uint skip = readUShort(lh.file_name_length) + readUShort(lh.extra_field_length);
+-    d->device->seek(d->device->pos() + skip);
++    if (!d->device->seek(d->device->pos() + skip))
++        return QByteArray();
+ 
+     int compression_method = readUShort(lh.compression_method);
+-    //qDebug("file=%s: compressed_size=%d, uncompressed_size=%d", fileName.toLocal8Bit().data(), compressed_size, uncompressed_size);
+ 
+     if ((general_purpose_bits & Encrypted) != 0) {
+         qWarning("QZip: Unsupported encryption method is needed to extract the data.");
+         return QByteArray();
+     }
+ 
+-    //qDebug("file at %lld", d->device->pos());
+-    QByteArray compressed = d->device->read(compressed_size);
++    QByteArray compressed = d->device->read(qint64(compressed_size));
++    if (quint32(compressed.size()) < compressed_size) {
++        qWarning("QZip: truncated entry '%s'", fileName.toUtf8().constData());
++        return QByteArray();
++    }
+     if (compression_method == CompressionMethodStored) {
+-        // no compression
+-        compressed.truncate(uncompressed_size);
++        if (uncompressed_size > quint32(compressed.size()))
++            return QByteArray();
++        compressed.truncate(int(uncompressed_size));
+         return compressed;
+     } else if (compression_method == CompressionMethodDeflated) {
+-        // Deflate
+-        //qDebug("compressed=%d", compressed.size());
+-        compressed.truncate(compressed_size);
+         QByteArray baunzip;
+-        ulong len = qMax(uncompressed_size,  1);
+-        int res;
+-        do {
+-            baunzip.resize(len);
+-            res = inflate((uchar*)baunzip.data(), &len,
+-                          (const uchar*)compressed.constData(), compressed_size);
+-
+-            switch (res) {
+-            case Z_OK:
+-                if ((int)len != baunzip.size())
+-                    baunzip.resize(len);
+-                break;
+-            case Z_MEM_ERROR:
+-                qWarning("QZip: Z_MEM_ERROR: Not enough memory");
+-                break;
+-            case Z_BUF_ERROR:
+-                len *= 2;
+-                break;
+-            case Z_DATA_ERROR:
+-                qWarning("QZip: Z_DATA_ERROR: Input data is corrupted");
+-                break;
+-            }
+-        } while (res == Z_BUF_ERROR);
++        const int res = inflateBounded(&baunzip,
++                                       reinterpret_cast<const Bytef*>(compressed.constData()),
++                                       compressed_size,
++                                       uncompressed_size,
++                                       MAX_ZIP_ENTRY_BYTES);
++        if (res != Z_OK) {
++            qWarning("QZip: inflate failed for '%s' (err=%d)", fileName.toUtf8().constData(), res);
++            return QByteArray();
++        }
+         return baunzip;
+     }
+ 

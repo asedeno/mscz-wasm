@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/exported_functions.cmake b/src/app/exported_functions.cmake
+index c2ccaf33a6..5b5667bbfc 100644
+--- a/src/app/exported_functions.cmake
++++ b/src/app/exported_functions.cmake
+@@ -1,2 +1,2 @@
+ 
+-set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_addSoundFont]")
++set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_addSoundFont,_setTheme]")
+diff --git a/src/app/webapi_export.cpp b/src/app/webapi_export.cpp
+index 52c510bbb9..3fa91bd080 100644
+--- a/src/app/webapi_export.cpp
++++ b/src/app/webapi_export.cpp
+@@ -41,4 +41,7 @@ void addSoundFont(const char* uri)
+ 
+ EMSCRIPTEN_KEEPALIVE
+ void startAudioProcessing() { WebApi::instance()->startAudioProcessing(); }
++
++EMSCRIPTEN_KEEPALIVE
++void setTheme(int dark) { WebApi::instance()->setTheme(dark != 0); }
+ }
+diff --git a/src/web/appjs/distr/muapi.js b/src/web/appjs/distr/muapi.js
+index 16e8352aaa..ef51c186f8 100644
+--- a/src/web/appjs/distr/muapi.js
++++ b/src/web/appjs/distr/muapi.js
+@@ -11,6 +11,9 @@ const MuApi = {
+ 
+     // Start audio
+     startAudioProcessing: MuImpl.startAudioProcessing.bind(MuImpl),
++
++    // UI Theme
++    setTheme: MuImpl.setTheme.bind(MuImpl),
+ }
+ 
+ async function createMuApi(config) {
+diff --git a/src/web/appjs/distr/muimpl.js b/src/web/appjs/distr/muimpl.js
+index 5caea8bbf8..f212b0a865 100644
+--- a/src/web/appjs/distr/muimpl.js
++++ b/src/web/appjs/distr/muimpl.js
+@@ -171,6 +171,13 @@ const MuImpl = {
+             console.log("driver not inited, start audio will be later")
+             this.Module.isNeedStartAudio = true;
+         }
++    },
++
++    setTheme: function(theme) {
++        if (this.Module && typeof this.Module._setTheme === 'function') {
++            const isDark = theme === true || String(theme || '').toLowerCase() === 'dark';
++            this.Module._setTheme(isDark ? 1 : 0);
++        }
+     }
+ }
+ 
+diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
+index 91f1694196..be12262940 100644
+--- a/src/web/appjs/viewer/viewer.html
++++ b/src/web/appjs/viewer/viewer.html
+@@ -102,6 +102,17 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+         })
+ 
+         document.addEventListener('pointerdown', window.muapi.startAudioProcessing, { once: true, capture: true });
++
++        const initialTheme = new URLSearchParams(window.location.search).get('theme');
++        if (initialTheme === 'dark' || initialTheme === 'light') {
++          window.muapi.setTheme(initialTheme);
++        }
++        window.addEventListener('message', (ev) => {
++          const msg = ev.data;
++          if (msg && msg.type === 'mscz:setTheme' && (msg.theme === 'dark' || msg.theme === 'light')) {
++            window.muapi.setTheme(msg.theme);
++          }
++        });
+     } catch (e) {
+         console.error(e);
+         console.error(e.stack);
+diff --git a/src/web/appjs/webapi.cpp b/src/web/appjs/webapi.cpp
+index ee9108f7dc..ec5a09b23a 100644
+--- a/src/web/appjs/webapi.cpp
++++ b/src/web/appjs/webapi.cpp
+@@ -144,6 +144,13 @@ void WebApi::startAudioProcessing()
+     startAudioController()->startAudioProcessing(IApplication::RunMode::GuiApp);
+ }
+ 
++void WebApi::setTheme(bool dark)
++{
++    if (uiConfiguration()) {
++        uiConfiguration()->setCurrentTheme(dark ? muse::ui::DARK_THEME_CODE : muse::ui::LIGHT_THEME_CODE);
++    }
++}
++
+ void WebApi::onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode)
+ {
+     IF_ASSERT_FAILED(io::File::exists(path)) {
+diff --git a/src/web/appjs/webapi.h b/src/web/appjs/webapi.h
+index bb97337a71..b1049ac879 100644
+--- a/src/web/appjs/webapi.h
++++ b/src/web/appjs/webapi.h
+@@ -29,6 +29,7 @@
+ #include "context/iglobalcontext.h"
+ #include "audio/main/istartaudiocontroller.h"
+ #include "audio/main/isoundfontcontroller.h"
++#include "ui/iuiconfiguration.h"
+ 
+ namespace mu::appjs {
+ class WebApi : public muse::Contextable, public muse::async::Asyncable
+@@ -38,6 +39,7 @@ class WebApi : public muse::Contextable, public muse::async::Asyncable
+     muse::ContextInject<mu::context::IGlobalContext> globalContext = { this };
+     muse::ContextInject<muse::audio::IStartAudioController> startAudioController = { this };
+     muse::ContextInject<muse::audio::ISoundFontController> soundFontController = { this };
++    inline static muse::GlobalInject<muse::ui::IUiConfiguration> uiConfiguration;
+ 
+ public:
+ 
+@@ -50,6 +52,7 @@ public:
+     void save();
+     void addSoundFont(const std::string& uri);
+     void startAudioProcessing();
++    void setTheme(bool dark);
+ 
+ private:
+ 

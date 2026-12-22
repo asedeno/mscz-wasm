@@ -1,0 +1,14 @@
+# Build & runtime outputs (rebuilt from Containerfiles + patches)
+dist/
+out/
+out-cli/
+out-web/
+build/
+build.*/
+ccache/
+*.wasm
+*.data
+*.sf3
+*.sock
+node_modules/
+.DS_Store

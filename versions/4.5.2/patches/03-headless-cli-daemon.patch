@@ -1,0 +1,1130 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d23c65444a..942c199507 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -79,6 +79,7 @@ option(MUE_BUILD_NOTATION_TESTS "Build notation tests" ON)
+ option(MUE_BUILD_PALETTE_MODULE "Build palette module" ON)
+ option(MUE_BUILD_PLAYBACK_MODULE "Build playback module" ON)
+ option(MUE_BUILD_PLAYBACK_TESTS "Build playback tests" ON)
++option(MUE_BUILD_PRINT_MODULE "Build print module" ON)
+ option(MUE_BUILD_PROJECT_MODULE "Build project module" ON)
+ option(MUE_BUILD_PROJECT_TESTS "Build project tests" ON)
+ 
+@@ -191,4 +192,6 @@ endif(OS_IS_WIN)
+ ###########################################
+ # Add VTest
+ ###########################################
+-add_subdirectory(vtest)
++if (NOT OS_IS_WASM)
++    add_subdirectory(vtest)
++endif()
+diff --git a/SetupConfigure.cmake b/SetupConfigure.cmake
+index e70c7f5047..12f2c1b6df 100644
+--- a/SetupConfigure.cmake
++++ b/SetupConfigure.cmake
+@@ -111,6 +111,58 @@ if (OS_IS_FBSD)
+     set(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT OFF)
+ endif()
+ 
++###########################################
++# CONFIGURE: Wasm CLI (Headless Node.js / Daemon)
++###########################################
++if(BUILD_CONFIGURE STREQUAL "WASM-CLI")
++    set(MUE_CONFIGURATION_IS_WASMCLI ON)
++
++    set(MUSE_ENABLE_UNIT_TESTS OFF)
++    set(MUSE_MODULE_GLOBAL_LOGGER_DEBUGLEVEL OFF)
++    set(MUSE_COMPILE_ASAN OFF)
++    set(MUE_RUN_LRELEASE OFF)
++    set(MUE_DOWNLOAD_SOUNDFONT OFF)
++    set(MUE_INSTALL_SOUNDFONT OFF)
++
++    set(MUE_BUILD_IMAGESEXPORT_MODULE ON)
++    set(MUE_BUILD_CONVERTER_MODULE ON)
++    set(MUE_BUILD_PROJECT_MODULE ON)
++    set(MUE_BUILD_NOTATION_MODULE ON)
++    set(MUSE_MODULE_UI ON)
++
++    set(MUSE_MODULE_DOCKWINDOW OFF)
++    set(MUE_BUILD_PRINT_MODULE OFF)
++    set(MUSE_MODULE_ACCESSIBILITY OFF)
++    set(MUSE_MODULE_AUDIO OFF)
++    set(MUSE_MODULE_AUDIOPLUGINS OFF)
++    set(MUE_BUILD_BRAILLE_MODULE OFF)
++    set(MUSE_MODULE_MIDI OFF)
++    set(MUSE_MODULE_MPE OFF)
++    set(MUSE_MODULE_MUSESAMPLER OFF)
++    set(MUSE_MODULE_NETWORK OFF)
++    set(MUSE_MODULE_SHORTCUTS OFF)
++    set(MUSE_MODULE_VST OFF)
++    set(MUE_BUILD_APPSHELL_MODULE OFF)
++    set(MUSE_MODULE_AUTOBOT OFF)
++    set(MUSE_MODULE_CLOUD OFF)
++    set(MUE_BUILD_INSPECTOR_MODULE OFF)
++    set(MUE_BUILD_INSTRUMENTSSCENE_MODULE OFF)
++    set(MUSE_MODULE_LANGUAGES OFF)
++    set(MUSE_MODULE_LEARN OFF)
++    set(MUSE_MODULE_MULTIINSTANCES OFF)
++    set(MUE_BUILD_MUSESOUNDS_MODULE OFF)
++    set(MUE_BUILD_PALETTE_MODULE OFF)
++    set(MUE_BUILD_PLAYBACK_MODULE OFF)
++    set(MUSE_MODULE_EXTENSIONS OFF)
++    set(MUSE_MODULE_UPDATE OFF)
++    set(MUSE_MODULE_WORKSPACE OFF)
++    set(MUSE_MODULE_TOURS OFF)
++
++    set(MUE_BUILD_IMPORTEXPORT_MODULE OFF)
++    set(MUE_BUILD_VIDEOEXPORT_MODULE OFF)
++    set(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT OFF)
++endif()
++
+ ###########################################
+ # CONFIGURE: VTest
+ ###########################################
+@@ -270,7 +322,9 @@ def_opt(MUE_BUILD_MUSESOUNDS_MODULE ${MUE_BUILD_MUSESOUNDS_MODULE})
+ def_opt(MUE_BUILD_NOTATION_MODULE ${MUE_BUILD_NOTATION_MODULE})
+ def_opt(MUE_BUILD_PALETTE_MODULE ${MUE_BUILD_PALETTE_MODULE})
+ def_opt(MUE_BUILD_PLAYBACK_MODULE ${MUE_BUILD_PLAYBACK_MODULE})
++def_opt(MUE_BUILD_PRINT_MODULE ${MUE_BUILD_PRINT_MODULE})
+ def_opt(MUE_BUILD_PROJECT_MODULE ${MUE_BUILD_PROJECT_MODULE})
++def_opt(MUE_CONFIGURATION_IS_WASMCLI ${MUE_CONFIGURATION_IS_WASMCLI})
+ def_opt(MUE_BUILD_IMPORTEXPORT_MODULE ${MUE_BUILD_IMPORTEXPORT_MODULE})
+ def_opt(MUE_BUILD_VIDEOEXPORT_MODULE ${MUE_BUILD_VIDEOEXPORT_MODULE})
+ def_opt(MUE_BUILD_IMAGESEXPORT_MODULE ${MUE_BUILD_IMAGESEXPORT_MODULE})
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1538ce56ad..e0d7e99cd6 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -68,7 +68,9 @@ if (MUE_BUILD_PLAYBACK_MODULE)
+     add_subdirectory(playback)
+ endif()
+ 
+-add_subdirectory(print)
++if (MUE_BUILD_PRINT_MODULE)
++    add_subdirectory(print)
++endif()
+ 
+ if (MUE_BUILD_PROJECT_MODULE)
+     add_subdirectory(project)
+@@ -80,7 +82,3 @@ endif()
+ 
+ # Stubs
+ add_subdirectory(stubs)
+-
+-if (OS_IS_WASM)
+-    add_subdirectory(wasmtest)
+-endif()
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index da1d273a0f..304d7f5988 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -79,35 +79,11 @@ elseif(OS_IS_MAC)
+     message("MACOSX_BUNDLE_VERSION: ${MACOSX_BUNDLE_LONG_VERSION_STRING}.${MACOSX_BUNDLE_BUNDLE_VERSION}")
+ 
+ elseif(OS_IS_WASM)
+-
+-    include_directories(${MODULE} PUBLIC
+-        ${PROJECT_BINARY_DIR}
+-        ${CMAKE_CURRENT_BINARY_DIR}
+-        ${PROJECT_SOURCE_DIR}
+-        ${PROJECT_SOURCE_DIR}/src
+-        ${PROJECT_SOURCE_DIR}/src/framework
+-        ${PROJECT_SOURCE_DIR}/src/framework/global
+-    )
+-    set(EMCC_LINKER_FLAGS "\
+-        -s WASM=1 \
+-        -s FULL_ES2=1 \
+-        -s FULL_ES3=1 \
+-        -s USE_WEBGL2=1 \
+-        -s USE_ZLIB=1 \
+-        -s EXIT_RUNTIME=1 \
+-        -s \"EXTRA_EXPORTED_RUNTIME_METHODS=['UTF16ToString', 'stringToUTF16']\" \
+-        --bind \
+-        -s FETCH=1 \
+-        -s FORCE_FILESYSTEM=1 \
+-        -g \
+-        -s ASSERTIONS=2 \
+-        -s DEMANGLE_SUPPORT=1 \
+-        -s GL_DEBUG=0 \
+-        -s ALLOW_MEMORY_GROWTH=1 \
+-        -s TOTAL_MEMORY=33554432 \
+-        -s ERROR_ON_UNDEFINED_SYMBOLS=0 \
+-        -O3 \
+-    ")
++    if (MUE_CONFIGURATION_IS_WASMCLI)
++        set(EXECUTABLE_NAME mscore-cli)
++    else()
++        set(EXECUTABLE_NAME MuseScoreStudio)
++    endif()
+ elseif(OS_IS_FBSD)
+     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -L /usr/local/lib -lasound -lpthread")
+ 
+@@ -143,7 +119,6 @@ set(LINK_LIB
+     muse::learn
+     notation
+     project
+-    print
+     commonscene
+     palette
+     inspector
+@@ -153,10 +128,16 @@ set(LINK_LIB
+     muse::update
+     )
+ 
++if (MUE_BUILD_PRINT_MODULE)
++    list(APPEND LINK_LIB print)
++endif()
++
+ if (MUSE_MODULE_UI)
+     list(APPEND LINK_LIB muse::ui)
+     list(APPEND LINK_LIB muse::uicomponents)
+-    list(APPEND LINK_LIB muse::dockwindow)
++    if (MUSE_MODULE_DOCKWINDOW)
++        list(APPEND LINK_LIB muse::dockwindow)
++    endif()
+ endif()
+ 
+ if (MUSE_MODULE_TOURS)
+@@ -179,39 +160,36 @@ if (MUE_BUILD_MUSESOUNDS_MODULE)
+     list(APPEND LINK_LIB musesounds)
+ endif()
+ 
+-if (NOT CC_IS_EMSCRIPTEN)
+-    list(APPEND LINK_LIB muse::cloud)
+-    list(APPEND LINK_LIB muse::languages)
+-    list(APPEND LINK_LIB muse::multiinstances)
++list(APPEND LINK_LIB muse::cloud)
++list(APPEND LINK_LIB muse::languages)
++list(APPEND LINK_LIB muse::multiinstances)
+ 
+-    if (MUSE_MODULE_EXTENSIONS)
+-        list(APPEND LINK_LIB muse::extensions)
+-    endif()
++if (MUSE_MODULE_EXTENSIONS)
++    list(APPEND LINK_LIB muse::extensions)
++endif()
+ 
+-    if (MUE_BUILD_IMPORTEXPORT_MODULE)
+-        set(LINK_LIB ${LINK_LIB}
+-            iex_musicxml
+-            iex_bb
+-            iex_bww
+-            iex_capella
+-            iex_guitarpro
+-            iex_midi
+-            iex_musedata
+-            iex_ove
+-            iex_audioexport
+-            iex_imagesexport
+-            iex_mei
+-        )
++if (MUE_BUILD_IMPORTEXPORT_MODULE)
++    set(LINK_LIB ${LINK_LIB}
++        iex_musicxml
++        iex_bb
++        iex_bww
++        iex_capella
++        iex_guitarpro
++        iex_midi
++        iex_musedata
++        iex_ove
++        iex_audioexport
++        iex_imagesexport
++        iex_mei
++    )
+ 
+-        if (MUE_BUILD_VIDEOEXPORT_MODULE)
+-            list(APPEND LINK_LIB iex_videoexport)
+-        endif()
+-    else()
+-        if (MUE_BUILD_IMAGESEXPORT_MODULE)
+-            list(APPEND LINK_LIB iex_imagesexport)
+-        endif()
++    if (MUE_BUILD_VIDEOEXPORT_MODULE)
++        list(APPEND LINK_LIB iex_videoexport)
++    endif()
++else()
++    if (MUE_BUILD_IMAGESEXPORT_MODULE)
++        list(APPEND LINK_LIB iex_imagesexport)
+     endif()
+-
+ endif()
+ 
+ 
+@@ -229,15 +207,12 @@ if (OS_IS_WIN)
+     list(APPEND MSCORE_APPEND_SRC ${WINDOWS_ICONS_RC})
+ endif()
+ 
+-if (CC_IS_EMSCRIPTEN)
+-    list(APPEND LINK_LIB wasmtest)
+-
+-    foreach(link ${LINK_LIB} )
+-        list(APPEND MSCORE_APPEND_SRC $<TARGET_OBJECTS:${link}>)
+-    endforeach()
+-
+-    list(APPEND MSCORE_APPEND_SRC $<TARGET_OBJECTS:sndfile>)
+-    list(APPEND MSCORE_APPEND_SRC $<TARGET_OBJECTS:fluidsynth>)
++if (OS_IS_WASM AND MUE_CONFIGURATION_IS_WASMCLI)
++    list(APPEND MSCORE_APPEND_SRC wasm_cli_daemon.cpp)
++    if (QHEADLESS_DIR)
++        add_subdirectory(${QHEADLESS_DIR} qheadless)
++        list(APPEND LINK_LIB qheadless)
++    endif()
+ endif()
+ 
+ ###########################################
+@@ -247,6 +222,9 @@ qt_add_resources(APP_RCC_SOURCES app.qrc)
+ if (OS_IS_WIN)
+     qt_add_resources(APP_RCC_SOURCES app_win.qrc)
+ endif()
++if (OS_IS_WASM)
++    qt_add_resources(APP_RCC_SOURCES wasm_share.qrc)
++endif()
+ 
+ ###########################################
+ # Executable declaration
+@@ -301,7 +279,27 @@ if (CC_IS_MSVC)
+ endif(CC_IS_MSVC)
+ 
+ if (OS_IS_WASM)
+-    set_target_properties(MuseScoreStudio PROPERTIES LINK_FLAGS "${EMCC_LINKER_FLAGS}")
++    target_link_options(MuseScoreStudio PRIVATE ${EMCC_LINKER_FLAGS} -g0)
++    if (MUE_CONFIGURATION_IS_WASMCLI)
++        qt_import_plugins(MuseScoreStudio EXCLUDE Qt6::QWasmIntegrationPlugin)
++        target_link_options(MuseScoreStudio PRIVATE
++            -lembind
++            "SHELL:-s ALLOW_MEMORY_GROWTH=1"
++            "SHELL:-s INITIAL_MEMORY=67108864"
++            "SHELL:-s MAXIMUM_MEMORY=1073741824"
++            "SHELL:-s STACK_SIZE=5242880"
++            "SHELL:-s ENVIRONMENT=node"
++            "SHELL:-s FORCE_FILESYSTEM=1"
++            "SHELL:-lnodefs.js"
++            "SHELL:-s MODULARIZE=1"
++            "SHELL:-s EXPORT_NAME=createMscoreCli"
++            "SHELL:-s EXIT_RUNTIME=0"
++            "SHELL:-s EXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,NODEFS,ENV,UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU8,callMain"
++            "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_ms45_daemon_init,_ms45_daemon_run_job]"
++        )
++    else()
++        set_target_properties(MuseScoreStudio PROPERTIES QT_WASM_EXTRA_EXPORTED_METHODS "ccall,HEAPU8")
++    endif()
+ endif(OS_IS_WASM)
+ 
+ 
+@@ -309,14 +307,7 @@ endif(OS_IS_WASM)
+ # Link
+ ###########################################
+ 
+-if (NOT CC_IS_EMSCRIPTEN)
+-    target_link_libraries(MuseScoreStudio ${LINK_LIB} ${COVERAGE_LINK_FLAGS})
+-else()
+-    target_link_libraries(MuseScoreStudio PRIVATE ${QT_LIBRARIES})
+-
+-    find_package(Qt6QmlImportScanner REQUIRED)
+-    qt_import_qml_plugins(MuseScoreStudio PATH_TO_SCAN ${CMAKE_SOURCE_DIR})
+-endif()
++target_link_libraries(MuseScoreStudio PRIVATE ${LINK_LIB} ${COVERAGE_LINK_FLAGS})
+ 
+ 
+ ###########################################
+@@ -483,15 +474,16 @@ elseif(OS_IS_MAC)
+ # Wasm
+ ###########################################
+ elseif(OS_IS_WASM)
+-
+-    function(copy_html_js_launch_files target)
+-        set(APPNAME ${target})
+-        configure_file("${_qt6Core_install_prefix}/plugins/platforms/wasm_shell.html" "public_html/${target}.qt.html")
+-        configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtloader.js" public_html/qtloader.js COPYONLY)
+-        configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtlogo.svg" public_html/qtlogo.svg COPYONLY)
+-    endfunction()
+-
+-    copy_html_js_launch_files(MuseScoreStudio)
++    if (NOT MUE_CONFIGURATION_IS_WASMCLI)
++        function(copy_html_js_launch_files target)
++            set(APPNAME ${target})
++            configure_file("${_qt6Core_install_prefix}/plugins/platforms/wasm_shell.html" "public_html/${target}.qt.html")
++            configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtloader.js" public_html/qtloader.js COPYONLY)
++            configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtlogo.svg" public_html/qtlogo.svg COPYONLY)
++        endfunction()
++
++        copy_html_js_launch_files(MuseScoreStudio)
++    endif()
+ 
+ else()
+     message(FATAL_ERROR "Unsupported Platform: ${CMAKE_HOST_SYSTEM_NAME}")
+diff --git a/src/app/appfactory.cpp b/src/app/appfactory.cpp
+index b058612b01..8b5e0eaac0 100644
+--- a/src/app/appfactory.cpp
++++ b/src/app/appfactory.cpp
+@@ -84,7 +84,9 @@
+ #endif
+ 
+ #ifdef MUSE_MODULE_UI
++#ifdef MUSE_MODULE_DOCKWINDOW
+ #include "framework/dockwindow/dockmodule.h"
++#endif
+ #include "framework/ui/uimodule.h"
+ #include "framework/uicomponents/uicomponentsmodule.h"
+ #endif
+@@ -108,7 +110,9 @@
+ #endif
+ 
+ // Modules
++#ifdef MUE_BUILD_APPSHELL_MODULE
+ #include "appshell/appshellmodule.h"
++#endif
+ 
+ #ifdef MUSE_MODULE_AUTOBOT
+ #include "autobot/autobotmodule.h"
+@@ -185,7 +189,9 @@
+ #include "extensions/extensionsmodule.h"
+ #endif
+ 
++#ifdef MUE_BUILD_PRINT_MODULE
+ #include "print/printmodule.h"
++#endif
+ 
+ #ifdef MUE_BUILD_PROJECT_MODULE
+ #include "project/projectmodule.h"
+@@ -199,10 +205,6 @@
+ #include "stubs/workspacescene/workspacescenestubmodule.h"
+ #endif
+ 
+-#ifdef Q_OS_WASM
+-#include "wasmtest/wasmtestmodule.h"
+-#endif
+-
+ using namespace muse;
+ using namespace mu::app;
+ 
+@@ -258,7 +260,9 @@ std::shared_ptr<muse::IApplication> AppFactory::newGuiApp(const CmdOptions& opti
+ #ifdef MUSE_MODULE_UI
+     app->addModule(new muse::ui::UiModule());
+     app->addModule(new muse::uicomponents::UiComponentsModule());
++#ifdef MUSE_MODULE_DOCKWINDOW
+     app->addModule(new muse::dock::DockModule());
++#endif
+ #endif
+     app->addModule(new muse::tours::ToursModule());
+     app->addModule(new muse::vst::VSTModule());
+@@ -319,16 +323,14 @@ std::shared_ptr<muse::IApplication> AppFactory::newGuiApp(const CmdOptions& opti
+ #ifdef MUSE_MODULE_EXTENSIONS
+     app->addModule(new muse::extensions::ExtensionsModule());
+ #endif
++#ifdef MUE_BUILD_PRINT_MODULE
+     app->addModule(new mu::print::PrintModule());
++#endif
+     app->addModule(new mu::project::ProjectModule());
+     app->addModule(new muse::update::UpdateModule());
+     app->addModule(new muse::workspace::WorkspaceModule());
+     app->addModule(new mu::workspacescene::WorkspaceSceneModule());
+ 
+-#ifdef Q_OS_WASM
+-    app->addModule(new mu::wasmtest::WasmTestModule());
+-#endif
+-
+     return app;
+ }
+ 
+@@ -377,7 +379,9 @@ std::shared_ptr<muse::IApplication> AppFactory::newConsoleApp(const CmdOptions&
+ #ifdef MUSE_MODULE_UI
+     app->addModule(new muse::ui::UiModule());
+     app->addModule(new muse::uicomponents::UiComponentsModule());
++#ifdef MUSE_MODULE_DOCKWINDOW
+     app->addModule(new muse::dock::DockModule());
++#endif
+ #endif
+     app->addModule(new muse::tours::ToursModule());
+     app->addModule(new muse::vst::VSTModule());
+@@ -435,15 +439,13 @@ std::shared_ptr<muse::IApplication> AppFactory::newConsoleApp(const CmdOptions&
+ #ifdef MUSE_MODULE_EXTENSIONS
+     app->addModule(new muse::extensions::ExtensionsModule());
+ #endif
++#ifdef MUE_BUILD_PRINT_MODULE
+     app->addModule(new mu::print::PrintModule());
++#endif
+     app->addModule(new mu::project::ProjectModule());
+     app->addModule(new muse::update::UpdateModule());
+     app->addModule(new muse::workspace::WorkspaceModule());
+     app->addModule(new mu::workspacescene::WorkspaceSceneModule());
+ 
+-#ifdef Q_OS_WASM
+-    app->addModule(new mu::wasmtest::WasmTestModule());
+-#endif
+-
+     return app;
+ }
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index 1ce100cde4..2be3aab899 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -26,6 +26,10 @@
+ #include <QApplication>
+ #include <QStyleHints>
+ #include <QQuickWindow>
++#ifdef MUE_CONFIGURATION_IS_WASMCLI
++#include <QtPlugin>
++Q_IMPORT_PLUGIN(QHeadlessIntegrationPlugin)
++#endif
+ 
+ #include "appfactory.h"
+ #include "internal/commandlineparser.h"
+@@ -70,6 +74,9 @@ static void app_init_qrc()
+ #ifdef Q_OS_WIN
+     Q_INIT_RESOURCE(app_win);
+ #endif
++#ifdef Q_OS_WASM
++    Q_INIT_RESOURCE(wasm_share);
++#endif
+ }
+ 
+ int main(int argc, char** argv)
+@@ -92,6 +99,9 @@ int main(int argc, char** argv)
+ 
+     qputenv("QT_STYLE_OVERRIDE", "Fusion");
+     qputenv("QML_DISABLE_DISK_CACHE", "true");
++#ifdef MUE_CONFIGURATION_IS_WASMCLI
++    qputenv("QT_QPA_PLATFORM", "headless");
++#endif
+ 
+ #ifdef Q_OS_LINUX
+     if (qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
+diff --git a/src/app/wasm_cli_daemon.cpp b/src/app/wasm_cli_daemon.cpp
+new file mode 100644
+index 0000000000..82d375ec9d
+--- /dev/null
++++ b/src/app/wasm_cli_daemon.cpp
+@@ -0,0 +1,413 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// Headless Node.js Wasm daemon entrypoint for MuseScore Studio 4.5.2.
++// Exposes ms45_daemon_init() and ms45_daemon_run_job(reqJson) for pure-MEMFS workers.
++
++#ifdef MUE_CONFIGURATION_IS_WASMCLI
++
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include <emscripten.h>
++
++#include <QApplication>
++#include <QDir>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QPixmapCache>
++#include <QTextCodec>
++
++#include "appfactory.h"
++#include "cmdoptions.h"
++#include "defer.h"
++#include "log.h"
++#include "muse_framework_config.h"
++
++#include "context/iglobalcontext.h"
++#include "converter/internal/compat/notationmeta.h"
++#include "engraving/dom/score.h"
++#include "global/iapplication.h"
++#include "global/io/file.h"
++#include "global/modularity/ioc.h"
++#include "importexport/imagesexport/iimagesexportconfiguration.h"
++#include "notation/iexcerptnotation.h"
++#include "notation/imasternotation.h"
++#include "notation/inotation.h"
++#include "notation/inotationelements.h"
++#include "project/inotationproject.h"
++#include "project/inotationwritersregister.h"
++#include "project/iprojectcreator.h"
++
++using namespace muse;
++using namespace muse::io;
++using namespace mu::app;
++using namespace mu::project;
++using namespace mu::notation;
++using namespace mu::iex::imagesexport;
++using namespace mu::converter;
++
++namespace {
++
++static QApplication* g_qapp = nullptr;
++static std::shared_ptr<muse::IApplication> g_app;
++static bool g_inited = false;
++static char g_arg0[] = "mscore-cli";
++static char* g_argv[] = { g_arg0, nullptr };
++static int g_argc = 1;
++
++static char* dupJson(const QJsonObject& obj)
++{
++    QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
++    char* out = static_cast<char*>(std::malloc(static_cast<size_t>(bytes.size()) + 1));
++    if (!out) {
++        return nullptr;
++    }
++    std::memcpy(out, bytes.constData(), static_cast<size_t>(bytes.size()));
++    out[bytes.size()] = '\0';
++    return out;
++}
++
++static char* makeErrorJson(int status, const std::string& msg)
++{
++    QJsonObject o;
++    o["ok"] = false;
++    o["status"] = status;
++    o["error"] = QString::fromStdString(msg);
++    return dupJson(o);
++}
++
++static QString sanitizePartFileName(const QString& raw, size_t idx)
++{
++    QString s = raw.trimmed();
++    for (QChar& c : s) {
++        if (c == '/' || c == '\\' || c == '\0' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
++            c = '_';
++        }
++    }
++    while (s.contains("..")) {
++        s.replace("..", "_");
++    }
++    if (s.isEmpty() || s == ".") {
++        s = QString("Part_%1").arg(idx + 1);
++    }
++    return s;
++}
++
++static void prepareNotationForExport(INotationPtr notation)
++{
++    if (!notation) {
++        return;
++    }
++    notation->setViewMode(ViewMode::PAGE);
++    if (notation->elements() && notation->elements()->msScore()) {
++        auto* score = notation->elements()->msScore();
++        if (!score->autoLayoutEnabled()) {
++            score->doLayout();
++        }
++    }
++}
++
++static Ret writePerPageFormat(INotationWriterPtr writer,
++                              INotationPtr notation,
++                              const std::string& outDir,
++                              const QString& stem,
++                              const std::string& ext,
++                              bool transparent,
++                              QJsonArray& outFiles,
++                              int& totalPages)
++{
++    auto elements = notation->elements();
++    if (!elements) {
++        return make_ret(Ret::Code::InternalError);
++    }
++    size_t pageCount = elements->pages().size();
++    for (size_t p = 0; p < pageCount; ++p) {
++        QString fileName = QString("%1-%2.%3").arg(stem).arg(p + 1).arg(QString::fromStdString(ext));
++        io::path_t outPath = io::path_t(outDir) + fileName.toStdString();
++
++        File file(outPath);
++        if (!file.open(File::WriteOnly)) {
++            return make_ret(Ret::Code::UnknownError);
++        }
++        INotationWriter::Options opts {
++            { INotationWriter::OptionKey::UNIT_TYPE, Val(INotationWriter::UnitType::PER_PAGE) },
++            { INotationWriter::OptionKey::PAGE_NUMBER, Val(static_cast<int>(p)) },
++            { INotationWriter::OptionKey::TRANSPARENT_BACKGROUND, Val(transparent) },
++        };
++        Ret r = writer->write(notation, file, opts);
++        file.close();
++        if (!r) {
++            return r;
++        }
++        outFiles.append(fileName);
++        ++totalPages;
++    }
++    return make_ret(Ret::Code::Ok);
++}
++
++static Ret writePerPartPdf(INotationWriterPtr writer,
++                           INotationPtr notation,
++                           const std::string& outDir,
++                           const QString& stem,
++                           bool transparent,
++                           QJsonArray& outFiles)
++{
++    QString fileName = QString("%1.pdf").arg(stem);
++    io::path_t outPath = io::path_t(outDir) + fileName.toStdString();
++
++    File file(outPath);
++    if (!file.open(File::WriteOnly)) {
++        return make_ret(Ret::Code::UnknownError);
++    }
++    INotationWriter::Options opts {
++        { INotationWriter::OptionKey::UNIT_TYPE, Val(INotationWriter::UnitType::PER_PART) },
++        { INotationWriter::OptionKey::TRANSPARENT_BACKGROUND, Val(transparent) },
++    };
++    Ret r = writer->write(notation, file, opts);
++    file.close();
++    if (!r) {
++        return r;
++    }
++    outFiles.append(fileName);
++    return make_ret(Ret::Code::Ok);
++}
++
++} // namespace
++
++static void daemon_init_qrc()
++{
++    Q_INIT_RESOURCE(app);
++    Q_INIT_RESOURCE(wasm_share);
++}
++
++extern "C" {
++
++EMSCRIPTEN_KEEPALIVE
++int ms45_daemon_init()
++{
++    if (g_inited) {
++        return 0;
++    }
++
++    QTextCodec::setCodecForLocale(QTextCodec::codecForName("UTF-8"));
++    daemon_init_qrc();
++    qputenv("QT_STYLE_OVERRIDE", "Fusion");
++    qputenv("QML_DISABLE_DISK_CACHE", "true");
++    qputenv("QT_QPA_PLATFORM", "headless");
++
++    QCoreApplication::setApplicationName("MuseScore4");
++    QCoreApplication::setOrganizationName("MuseScore");
++    QCoreApplication::setOrganizationDomain("musescore.org");
++    QCoreApplication::setApplicationVersion(MUSE_APP_VERSION);
++
++    g_qapp = new QApplication(g_argc, g_argv);
++
++    CmdOptions opts;
++    opts.runMode = IApplication::RunMode::ConsoleApp;
++    // Empty converter task; perform() initializes all modules and queues onStartApp + processConverter.
++    // We instead drain posted events after perform() with a no-op diagnostic/converter task?
++    // Wait: ConsoleApp::perform() queues qApp->exit(code) for converterTask; that's harmless if we never call qApp->exec()
++    // and only flush the queued onStartApp invocation!
++    AppFactory factory;
++    g_app = factory.newApp(opts);
++    g_app->perform();
++
++    // Flush queued onStartApp calls (ConsoleApp::perform queues onStartApp then processConverter;
++    // only run onStartApp by calling processEvents after clearing or letting empty task return cleanly).
++    QCoreApplication::processEvents();
++
++    g_inited = true;
++    return 0;
++}
++
++EMSCRIPTEN_KEEPALIVE
++char* ms45_daemon_run_job(const char* requestJson)
++{
++    if (!g_inited) {
++        if (ms45_daemon_init() != 0) {
++            return makeErrorJson(500, "Failed to initialize MuseScore 4.5.2 daemon runtime");
++        }
++    }
++    if (!requestJson) {
++        return makeErrorJson(400, "Null request JSON");
++    }
++
++    QJsonParseError parseErr;
++    QJsonDocument doc = QJsonDocument::fromJson(QByteArray(requestJson), &parseErr);
++    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
++        return makeErrorJson(400, std::string("Invalid JSON request: ") + parseErr.errorString().toStdString());
++    }
++
++    QJsonObject req = doc.object();
++    std::string inPath = req.value("in").toString().toStdString();
++    std::string outDir = req.value("out_dir").toString().toStdString();
++    if (inPath.empty() || outDir.empty()) {
++        return makeErrorJson(400, "Missing 'in' or 'out_dir'");
++    }
++    if (outDir.back() != '/') {
++        outDir.push_back('/');
++    }
++
++    float dpi = static_cast<float>(req.value("dpi").toDouble(144.0));
++    if (dpi < 36.0f || dpi > 1200.0f) {
++        dpi = 144.0f;
++    }
++    bool grayscale = req.value("grayscale").toBool(true);
++    bool transparent = req.value("transparent").toBool(false);
++    int trim = req.value("trim").toInt(-1);
++    bool forceMode = req.value("force").toBool(true);
++    std::string scope = req.value("scope").toString("parts").toStdString();
++
++    bool wantPng = false;
++    bool wantPdf = false;
++    bool wantSvg = false;
++    bool wantMeta = false;
++    QJsonArray fmts = req.value("formats").toArray();
++    for (const QJsonValue& v : fmts) {
++        QString f = v.toString().trimmed().toLower();
++        if (f == "png") wantPng = true;
++        else if (f == "pdf") wantPdf = true;
++        else if (f == "svg") wantSvg = true;
++        else if (f == "metajson") wantMeta = true;
++    }
++    if (!wantPng && !wantPdf && !wantSvg && !wantMeta) {
++        wantPng = true;
++    }
++
++    auto ioc = muse::modularity::globalIoc();
++    auto projectCreator = ioc->resolve<IProjectCreator>("wasm_daemon");
++    auto writers = ioc->resolve<INotationWritersRegister>("wasm_daemon");
++    auto globalContext = ioc->resolve<mu::context::IGlobalContext>("wasm_daemon");
++    auto imgCfg = ioc->resolve<IImagesExportConfiguration>("wasm_daemon");
++
++    if (!projectCreator || !writers || !globalContext || !imgCfg) {
++        return makeErrorJson(500, "Required MuseScore services not registered");
++    }
++
++    imgCfg->setExportPngDpiResolutionOverride(dpi);
++    imgCfg->setExportPngWithTransparentBackground(transparent);
++    imgCfg->setExportPdfWithTransparentBackground(transparent);
++    imgCfg->setExportSvgWithTransparentBackground(transparent);
++    if (trim >= 0) {
++        imgCfg->setTrimMarginPixelSize(trim);
++    } else {
++        imgCfg->setTrimMarginPixelSize(std::nullopt);
++    }
++    setenv("MS45_PNG_GRAYSCALE", grayscale ? "1" : "0", 1);
++
++    auto project = projectCreator->newProject(muse::modularity::globalCtx());
++    if (!project) {
++        return makeErrorJson(500, "Failed to create notation project");
++    }
++
++    Ret loadRet = project->load(inPath, "", forceMode);
++    if (!loadRet) {
++        return makeErrorJson(422, std::string("Failed to load score: ") + loadRet.toString());
++    }
++
++    globalContext->setCurrentProject(project);
++    DEFER {
++        globalContext->setCurrentProject(nullptr);
++        project.reset();
++        QPixmapCache::clear();
++        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
++    };
++
++    IMasterNotationPtr masterNotation = project->masterNotation();
++    if (!masterNotation || !masterNotation->notation()) {
++        return makeErrorJson(422, "Loaded project has no master notation");
++    }
++
++    auto pngWriter = wantPng ? writers->writer("png") : nullptr;
++    auto pdfWriter = wantPdf ? writers->writer("pdf") : nullptr;
++    auto svgWriter = wantSvg ? writers->writer("svg") : nullptr;
++
++    QJsonArray outFiles;
++    QJsonArray partNames;
++    int totalPages = 0;
++
++    bool doFull = (scope == "full" || scope == "both");
++    bool doParts = (scope == "parts" || scope == "both");
++
++    if (wantMeta) {
++        prepareNotationForExport(masterNotation->notation());
++        RetVal<std::string> metaRv = NotationMeta::metaJson(masterNotation->notation());
++        if (!metaRv.ret) {
++            return makeErrorJson(500, std::string("metajson failed: ") + metaRv.ret.toString());
++        }
++        io::path_t metaPath = io::path_t(outDir) + "meta.json";
++        ByteArray bytes(metaRv.val.data(), metaRv.val.size());
++        Ret wr = File::writeFile(metaPath, bytes);
++        if (!wr) {
++            return makeErrorJson(500, "Failed writing meta.json");
++        }
++        outFiles.append("meta.json");
++    }
++
++    if (doFull) {
++        INotationPtr fullNotation = masterNotation->notation();
++        prepareNotationForExport(fullNotation);
++        if (wantPng && pngWriter) {
++            Ret r = writePerPageFormat(pngWriter, fullNotation, outDir, "score", "png", transparent, outFiles, totalPages);
++            if (!r) return makeErrorJson(500, std::string("PNG export failed: ") + r.toString());
++        }
++        if (wantSvg && svgWriter) {
++            int svgPages = 0;
++            Ret r = writePerPageFormat(svgWriter, fullNotation, outDir, "score", "svg", transparent, outFiles, svgPages);
++            if (!r) return makeErrorJson(500, std::string("SVG export failed: ") + r.toString());
++        }
++        if (wantPdf && pdfWriter) {
++            Ret r = writePerPartPdf(pdfWriter, fullNotation, outDir, "score", transparent, outFiles);
++            if (!r) return makeErrorJson(500, std::string("PDF export failed: ") + r.toString());
++        }
++    }
++
++    if (doParts) {
++        ExcerptNotationList excerpts = masterNotation->excerpts();
++        std::unordered_map<std::string, int> seen;
++        for (size_t i = 0; i < excerpts.size(); ++i) {
++            IExcerptNotationPtr ex = excerpts[i];
++            if (!ex || !ex->notation()) {
++                continue;
++            }
++            INotationPtr notation = ex->notation();
++            prepareNotationForExport(notation);
++
++            QString stem = sanitizePartFileName(notation->name(), i);
++            int count = ++seen[stem.toStdString()];
++            if (count > 1) {
++                stem = QString("%1_%2").arg(stem).arg(count);
++            }
++            partNames.append(stem);
++
++            if (wantPng && pngWriter) {
++                Ret r = writePerPageFormat(pngWriter, notation, outDir, stem, "png", transparent, outFiles, totalPages);
++                if (!r) return makeErrorJson(500, std::string("Part PNG export failed: ") + r.toString());
++            }
++            if (wantSvg && svgWriter) {
++                int svgPages = 0;
++                Ret r = writePerPageFormat(svgWriter, notation, outDir, stem, "svg", transparent, outFiles, svgPages);
++                if (!r) return makeErrorJson(500, std::string("Part SVG export failed: ") + r.toString());
++            }
++            if (wantPdf && pdfWriter) {
++                Ret r = writePerPartPdf(pdfWriter, notation, outDir, stem, transparent, outFiles);
++                if (!r) return makeErrorJson(500, std::string("Part PDF export failed: ") + r.toString());
++            }
++        }
++    }
++
++    QJsonObject resp;
++    resp["ok"] = true;
++    resp["parts"] = partNames;
++    resp["files"] = outFiles;
++    resp["pages"] = totalPages;
++    return dupJson(resp);
++}
++
++} // extern "C"
++
++#endif // MUE_CONFIGURATION_IS_WASMCLI
+diff --git a/src/app/wasm_share.qrc b/src/app/wasm_share.qrc
+new file mode 100644
+index 0000000000..5f10a23bc8
+--- /dev/null
++++ b/src/app/wasm_share.qrc
+@@ -0,0 +1,22 @@
++<RCC>
++    <qresource prefix="/files/share">
++        <file alias="styles/cchords_muse.xml">../../share/styles/cchords_muse.xml</file>
++        <file alias="styles/cchords_nrb.xml">../../share/styles/cchords_nrb.xml</file>
++        <file alias="styles/cchords_rb.xml">../../share/styles/cchords_rb.xml</file>
++        <file alias="styles/cchords_sym.xml">../../share/styles/cchords_sym.xml</file>
++        <file alias="styles/chords.xml">../../share/styles/chords.xml</file>
++        <file alias="styles/chords_jazz.xml">../../share/styles/chords_jazz.xml</file>
++        <file alias="styles/chords_std.xml">../../share/styles/chords_std.xml</file>
++        <file alias="styles/jazzchords.xml">../../share/styles/jazzchords.xml</file>
++        <file alias="styles/stdchords.xml">../../share/styles/stdchords.xml</file>
++        <file alias="styles/MuseJazz.mss">../../share/styles/MuseJazz.mss</file>
++        <file alias="styles/MSN/16mm_MSN.mss">../../share/styles/MSN/16mm_MSN.mss</file>
++        <file alias="styles/MSN/18mm_MSN.mss">../../share/styles/MSN/18mm_MSN.mss</file>
++        <file alias="styles/MSN/20mm_MSN.mss">../../share/styles/MSN/20mm_MSN.mss</file>
++        <file alias="styles/MSN/22mm_MSN.mss">../../share/styles/MSN/22mm_MSN.mss</file>
++        <file alias="styles/MSN/25mm_MSN.mss">../../share/styles/MSN/25mm_MSN.mss</file>
++        <file alias="instruments/instruments.xml">../../share/instruments/instruments.xml</file>
++        <file alias="instruments/orders.xml">../../share/instruments/orders.xml</file>
++        <file alias="instruments/string_tunings_presets.json">../../share/instruments/string_tunings_presets.json</file>
++    </qresource>
++</RCC>
+diff --git a/src/converter/internal/convertercontroller.cpp b/src/converter/internal/convertercontroller.cpp
+index 92c809eed9..4a6a221033 100644
+--- a/src/converter/internal/convertercontroller.cpp
++++ b/src/converter/internal/convertercontroller.cpp
+@@ -25,7 +25,11 @@
+ #include <QJsonObject>
+ #include <QJsonArray>
+ #include <QJsonParseError>
++#include <QPixmapCache>
++#include <unordered_map>
+ 
++#include "defer.h"
++#include "engraving/dom/score.h"
+ #include "global/io/file.h"
+ #include "global/io/dir.h"
+ 
+@@ -117,6 +121,43 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+     return fileConvert(in, out, stylePath, forceMode, soundProfile, extensionUri, transposeOptions);
+ }
+ 
++static QString sanitizePartName(const QString& raw, size_t index)
++{
++    QString s = raw.trimmed();
++    for (QChar& c : s) {
++        if (c == '/' || c == '\\' || c == '\0' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
++            c = '_';
++        }
++    }
++    while (s.contains("..")) {
++        s.replace("..", "_");
++    }
++    if (s.isEmpty() || s == ".") {
++        s = QString("Part_%1").arg(index + 1);
++    }
++    return s;
++}
++
++static void preparePartsForExport(IMasterNotationPtr masterNotation)
++{
++    if (!masterNotation) {
++        return;
++    }
++    masterNotation->notation()->setViewMode(ViewMode::PAGE);
++    for (IExcerptNotationPtr excerpt : masterNotation->excerpts()) {
++        if (!excerpt || !excerpt->notation()) {
++            continue;
++        }
++        excerpt->notation()->setViewMode(ViewMode::PAGE);
++        if (excerpt->notation()->elements() && excerpt->notation()->elements()->msScore()) {
++            auto* score = excerpt->notation()->elements()->msScore();
++            if (!score->autoLayoutEnabled()) {
++                score->doLayout();
++            }
++        }
++    }
++}
++
+ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io::path_t& out,
+                                      const muse::io::path_t& stylePath,
+                                      bool forceMode,
+@@ -128,6 +169,13 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+ 
+     LOGI() << "in: " << in << ", out: " << out;
+ 
++    std::string suffix = io::suffix(out);
++
++    auto writer = writers()->writer(suffix);
++    if (!writer && suffix != engraving::MSCZ && suffix != engraving::MSCX && suffix != engraving::MSCS) {
++        return make_ret(Err::ConvertTypeUnknown);
++    }
++
+     auto notationProject = notationCreator()->newProject(iocContext());
+     IF_ASSERT_FAILED(notationProject) {
+         return make_ret(Err::UnknownError);
+@@ -154,17 +202,18 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+ 
+     globalContext()->setCurrentProject(notationProject);
+ 
++    DEFER {
++        globalContext()->setCurrentProject(nullptr);
++        QPixmapCache::clear();
++    };
++
+     // Check if this is a part conversion job
+     QString baseName = QString::fromStdString(io::completeBasename(out).toStdString());
+     if (baseName.contains('*')) {
+-        return convertScoreParts(in, out, stylePath, forceMode);
+-    }
+-
+-    std::string suffix = io::suffix(out);
+-
+-    auto writer = writers()->writer(suffix);
+-    if (!writer) {
+-        return make_ret(Err::ConvertTypeUnknown);
++        if (!writer) {
++            return make_ret(Err::ConvertTypeUnknown);
++        }
++        return convertScoreParts(writer, notationProject->masterNotation(), out);
+     }
+ 
+     // use a extension for convert
+@@ -193,8 +242,6 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+         }
+     }
+ 
+-    globalContext()->setCurrentProject(nullptr);
+-
+     return ret;
+ }
+ 
+@@ -220,17 +267,28 @@ Ret ConverterController::convertScoreParts(const muse::io::path_t& in, const mus
+         return make_ret(Err::InFileFailedLoad);
+     }
+ 
++    DEFER {
++        QPixmapCache::clear();
++    };
++
++    return convertScoreParts(writer, notationProject->masterNotation(), out);
++}
++
++Ret ConverterController::convertScoreParts(INotationWriterPtr writer, IMasterNotationPtr masterNotation,
++                                           const muse::io::path_t& out) const
++{
++    preparePartsForExport(masterNotation);
++    std::string suffix = io::suffix(out);
++
+     if (suffix == PDF_SUFFIX) {
+-        ret = convertScorePartsToPdf(writer, notationProject->masterNotation(), out);
++        return convertScorePartsToPdf(writer, masterNotation, out);
+     } else if (suffix == PNG_SUFFIX) {
+-        ret = convertScorePartsToPngs(writer, notationProject->masterNotation(), out);
++        return convertScorePartsToPngs(writer, masterNotation, out);
+     } else if (suffix == MP3_SUFFIX) {
+-        ret = convertScorePartsToMp3(writer, notationProject->masterNotation(), out);
+-    } else {
+-        ret = make_ret(Ret::Code::NotSupported);
++        return convertScorePartsToMp3(writer, masterNotation, out);
+     }
+ 
+-    return make_ret(Ret::Code::Ok);
++    return make_ret(Ret::Code::NotSupported);
+ }
+ 
+ RetVal<ConverterController::BatchJob> ConverterController::parseBatchJob(const muse::io::path_t& batchJobFile) const
+@@ -397,8 +455,13 @@ Ret ConverterController::convertScorePartsToPdf(INotationWriterPtr writer, IMast
+         notations.push_back(e->notation());
+     }
+ 
++    std::unordered_map<std::string, int> seen;
+     for (size_t i = 0; i < notations.size(); ++i) {
+-        QString partName = notations[i]->name();
++        QString partName = sanitizePartName(notations[i]->name(), i);
++        int count = ++seen[partName.toStdString()];
++        if (count > 1) {
++            partName = QString("%1_%2").arg(partName).arg(count);
++        }
+         QString baseName = QString::fromStdString(io::completeBasename(out).toStdString());
+         muse::io::path_t partOut = io::dirpath(out) + "/" + baseName.replace("*", partName).toStdString() + ".pdf";
+ 
+@@ -433,8 +496,13 @@ Ret ConverterController::convertScorePartsToPngs(INotationWriterPtr writer, mu::
+         notations.push_back(e->notation());
+     }
+ 
++    std::unordered_map<std::string, int> seen;
+     for (size_t i = 0; i < notations.size(); i++) {
+-        QString partName = notations[i]->name();
++        QString partName = sanitizePartName(notations[i]->name(), i);
++        int count = ++seen[partName.toStdString()];
++        if (count > 1) {
++            partName = QString("%1_%2").arg(partName).arg(count);
++        }
+         QString baseName = QString::fromStdString(io::completeBasename(out).toStdString());
+         muse::io::path_t pngFilePath = io::dirpath(out) + "/" + baseName.replace("*", partName).toStdString() + ".png";
+         Ret ret2 = convertPageByPage(writer, notations[i], pngFilePath);
+diff --git a/src/converter/internal/convertercontroller.h b/src/converter/internal/convertercontroller.h
+index bf43affd4f..1e5a755f33 100644
+--- a/src/converter/internal/convertercontroller.h
++++ b/src/converter/internal/convertercontroller.h
+@@ -93,6 +93,9 @@ private:
+                           const muse::String& soundProfile = muse::String(),
+                           const muse::UriQuery& extensionUri = muse::UriQuery(), const std::optional<notation::TransposeOptions>& transposeOptions = std::nullopt);
+ 
++    muse::Ret convertScoreParts(project::INotationWriterPtr writer, notation::IMasterNotationPtr masterNotation,
++                                const muse::io::path_t& out) const;
++
+     muse::Ret convertByExtension(project::INotationWriterPtr writer, notation::INotationPtr notation, const muse::io::path_t& out,
+                                  const muse::UriQuery& extensionUri);
+     bool isConvertPageByPage(const std::string& suffix) const;
