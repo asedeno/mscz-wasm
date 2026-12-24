@@ -109,16 +109,17 @@ index 7811ea2389..babb810f42 100644
  
  //---------------------------------------------------------
 diff --git a/mscore/musescore.cpp b/mscore/musescore.cpp
-index 0f3e5a9609..2a9e58983c 100644
+index f370f48ce8..416d8333b8 100644
 --- a/mscore/musescore.cpp
 +++ b/mscore/musescore.cpp
-@@ -1313,11 +1313,20 @@ MuseScore::MuseScore()
+@@ -1313,11 +1313,21 @@ MuseScore::MuseScore()
        fotoTools = addToolBar("");
        fotoTools->setObjectName("foto-tools");
        fotoTools->addWidget(new AccessibleToolButton(fotoTools, getAction("fotomode")));
 +#ifdef Q_OS_WASM
 +      // Default Image Capture to opaque white background so copied PNGs remain legible in dark-mode apps.
-+      preferences.setPreference(PREF_EXPORT_PNG_USETRANSPARENCY, false);
++      if (!MScore::noGui)
++            preferences.setPreference(PREF_EXPORT_PNG_USETRANSPARENCY, false);
 +#endif
  
        //-------------------------------
@@ -133,7 +134,7 @@ index 0f3e5a9609..2a9e58983c 100644
        {
        feedbackTools = addToolBar("");
        feedbackTools->setObjectName("feedback-tools");
-@@ -1333,6 +1342,7 @@ MuseScore::MuseScore()
+@@ -1333,6 +1343,7 @@ MuseScore::MuseScore()
        feedbackButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
        feedbackTools->addWidget(feedbackButton);
        }
@@ -141,7 +142,7 @@ index 0f3e5a9609..2a9e58983c 100644
  
        addToolBarBreak();
  
-@@ -1381,20 +1391,27 @@ MuseScore::MuseScore()
+@@ -1381,20 +1392,27 @@ MuseScore::MuseScore()
        menuFile = mb->addMenu("");
        menuFile->setObjectName("File");
  
@@ -169,7 +170,7 @@ index 0f3e5a9609..2a9e58983c 100644
        menuFile->addAction(getAction("file-save-as"));
        menuFile->addAction(getAction("file-save-a-copy"));
        menuFile->addAction(getAction("file-save-selection"));
-@@ -1403,6 +1420,7 @@ MuseScore::MuseScore()
+@@ -1403,6 +1421,7 @@ MuseScore::MuseScore()
        menuFile->addSeparator();
        menuFile->addAction(getAction("file-import-pdf"));
        menuFile->addAction(getAction("file-export"));
@@ -177,7 +178,7 @@ index 0f3e5a9609..2a9e58983c 100644
  
        menuFile->addSeparator();
        menuFile->addAction(getAction("edit-info"));
-@@ -1414,11 +1432,13 @@ MuseScore::MuseScore()
+@@ -1414,11 +1433,13 @@ MuseScore::MuseScore()
              menuFile->addAction(getAction("layer"));
              menuFile->addAction(getAction("media"));
        }
@@ -191,7 +192,7 @@ index 0f3e5a9609..2a9e58983c 100644
  #endif
  
        //---------------------
-@@ -1557,11 +1577,13 @@ MuseScore::MuseScore()
+@@ -1557,11 +1578,13 @@ MuseScore::MuseScore()
        connect(entryTools, SIGNAL(visibilityChanged(bool)), a, SLOT(setChecked(bool)));
        menuToolbars->addAction(a);
  
@@ -205,7 +206,7 @@ index 0f3e5a9609..2a9e58983c 100644
  
        a = getAction("toggle-workspaces-toolbar");
        a->setCheckable(true);
-@@ -1741,9 +1763,11 @@ MuseScore::MuseScore()
+@@ -1741,9 +1764,11 @@ MuseScore::MuseScore()
        if (enableExperimental)
              menuFormat->addAction(getAction("edit-harmony"));
  
@@ -217,7 +218,7 @@ index 0f3e5a9609..2a9e58983c 100644
  
        //---------------------
        //    Menu Tools
-@@ -1868,17 +1892,21 @@ MuseScore::MuseScore()
+@@ -1868,17 +1893,21 @@ MuseScore::MuseScore()
        onlineHandbookAction = new QAction("", 0);
        connect(onlineHandbookAction, SIGNAL(triggered()), this, SLOT(helpBrowser1()));
        onlineHandbookAction->setMenuRole(QAction::NoRole);
@@ -239,7 +240,7 @@ index 0f3e5a9609..2a9e58983c 100644
  
        aboutAction = new QAction("", 0);
  
-@@ -1909,35 +1937,45 @@ MuseScore::MuseScore()
+@@ -1909,35 +1938,45 @@ MuseScore::MuseScore()
        Workspace::addActionAndString(checkForUpdateAction, "check-update");
  #endif
  #endif
@@ -285,7 +286,7 @@ index 0f3e5a9609..2a9e58983c 100644
  
        Workspace::addRemainingFromMenuBar(mb);
  
-@@ -6492,12 +6530,57 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+@@ -6492,12 +6531,57 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
              showKeyEditor();
        else if (cmd == "file-new")
              newFile();
@@ -345,7 +346,7 @@ index 0f3e5a9609..2a9e58983c 100644
        else if (cmd == "file-save-as")
              saveAs(cs, false);
        else if (cmd == "file-save-a-copy")
-@@ -6615,6 +6698,29 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+@@ -6615,6 +6699,29 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
        else if (cmd == "parts")
              startExcerptsDialog();
        else if (cmd == "fullscreen") {
@@ -375,7 +376,7 @@ index 0f3e5a9609..2a9e58983c 100644
              _fullscreen = a->isChecked();
              if (_fullscreen)
                    showFullScreen();
-@@ -6625,6 +6731,7 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
+@@ -6625,6 +6732,7 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
              // Qt Bug: Toolbar goes into unified mode
              // after switching back from fullscreen
              setUnifiedTitleAndToolBarOnMac(false);
