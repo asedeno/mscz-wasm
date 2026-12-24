@@ -33,7 +33,7 @@ jobs:
         toolchain: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.toolchain != 'all') && format('["{0}"]', inputs.toolchain) || '["qt5-wasm","qt6-wasm"]') }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Free runner disk space (if <35 GiB available)
         run: |

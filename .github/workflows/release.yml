@@ -23,7 +23,7 @@ jobs:
     outputs:
       versions: ${{ steps.set.outputs.versions }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: set
@@ -63,7 +63,7 @@ jobs:
         version: ${{ fromJson(needs.resolve-matrix.outputs.versions) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Free runner disk space (if <35 GiB available)
         run: |
@@ -166,7 +166,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
