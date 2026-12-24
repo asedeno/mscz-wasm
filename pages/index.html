@@ -101,6 +101,60 @@
       cursor: not-allowed;
     }
     input[type="file"] { display: none; }
+    .palette-menu-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+    .palette-menu-wrap.hidden { display: none; }
+    .palette-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      min-width: 220px;
+      max-width: 300px;
+      background: var(--bar);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+      padding: 6px;
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .palette-menu.hidden { display: none; }
+    .palette-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .palette-empty {
+      font-size: 11px;
+      color: var(--muted);
+      padding: 4px 6px;
+    }
+    .palette-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+    .palette-row:hover { background: var(--btn); }
+    .palette-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 12px;
+    }
+    .palette-row button {
+      padding: 1px 6px;
+      font-size: 11px;
+    }
     .status {
       color: var(--muted);
       font-size: 12px;
@@ -169,6 +223,16 @@
       <input id="fileInput" type="file" accept=".mscz,.mscx,.xml,.musicxml,.mxl,.mid,.midi" />
     </label>
     <button id="saveBtn" class="primary" type="button" disabled title="Download the current score as .mscz">Save .mscz</button>
+    <div id="paletteWrap" class="palette-menu-wrap hidden">
+      <button id="paletteBtn" type="button" disabled title="Import, export, or remove saved custom .mpal palettes (3.6.2)">Palettes &#x25BE;</button>
+      <div id="paletteMenu" class="palette-menu hidden">
+        <label class="btn" style="justify-content: center;">
+          Import .mpal…
+          <input id="paletteInput" type="file" accept=".mpal" multiple />
+        </label>
+        <div id="paletteList" class="palette-list"></div>
+      </div>
+    </div>
     <button id="themeBtn" type="button" title="Toggle light/dark UI theme">Theme: Light</button>
 
     <span id="status" class="status">Loading…</span>
@@ -194,6 +258,11 @@
     const sampleBtn = document.getElementById('sampleBtn');
     const fileInput = document.getElementById('fileInput');
     const saveBtn = document.getElementById('saveBtn');
+    const paletteWrap = document.getElementById('paletteWrap');
+    const paletteBtn = document.getElementById('paletteBtn');
+    const paletteMenu = document.getElementById('paletteMenu');
+    const paletteInput = document.getElementById('paletteInput');
+    const paletteList = document.getElementById('paletteList');
     const themeBtn = document.getElementById('themeBtn');
     const statusEl = document.getElementById('status');
     const noticesLink = document.getElementById('noticesLink');
@@ -328,11 +397,186 @@
       throw new Error('No supported save API found in editor iframe');
     }
 
+    const PALETTE_DB_NAME = 'mscz-wasm-demo';
+    const PALETTE_STORE = 'palettes';
+
+    function openPaletteDb() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) {
+          reject(new Error('IndexedDB unavailable'));
+          return;
+        }
+        let settled = false;
+        const done = (fn, val) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          fn(val);
+        };
+        const timer = setTimeout(() => done(reject, new Error('IndexedDB open timed out')), 2000);
+        const req = indexedDB.open(PALETTE_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(PALETTE_STORE)) {
+            db.createObjectStore(PALETTE_STORE, { keyPath: 'name' });
+          }
+        };
+        req.onblocked = () => done(reject, new Error('IndexedDB blocked'));
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => db.close();
+          done(resolve, db);
+        };
+        req.onerror = () => done(reject, req.error || new Error('IndexedDB open failed'));
+      });
+    }
+
+    async function listSavedPalettes() {
+      try {
+        const db = await openPaletteDb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(PALETTE_STORE, 'readonly');
+          const req = tx.objectStore(PALETTE_STORE).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => reject(req.error);
+          tx.oncomplete = () => db.close();
+        });
+      } catch (_) {
+        return [];
+      }
+    }
+
+    async function savePaletteToDb(name, bytes) {
+      const db = await openPaletteDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(PALETTE_STORE, 'readwrite');
+        tx.objectStore(PALETTE_STORE).put({ name, data: new Uint8Array(bytes), savedAt: Date.now() });
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      });
+    }
+
+    async function deletePaletteFromDb(name) {
+      const db = await openPaletteDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(PALETTE_STORE, 'readwrite');
+        tx.objectStore(PALETTE_STORE).delete(name);
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onerror = () => { db.close(); reject(tx.error); };
+      });
+    }
+
+    async function renderPaletteList() {
+      const items = await listSavedPalettes();
+      items.sort((a, b) => a.name.localeCompare(b.name));
+      paletteList.innerHTML = '';
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'palette-empty';
+        empty.textContent = 'No saved custom palettes.';
+        paletteList.appendChild(empty);
+        return;
+      }
+      for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'palette-row';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'palette-name';
+        nameEl.textContent = item.name;
+        nameEl.title = item.name;
+
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.textContent = '↓';
+        dlBtn.title = `Download ${item.name}`;
+        dlBtn.addEventListener('click', () => {
+          const blob = new Blob([item.data], { type: 'application/octet-stream' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = item.name;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        });
+
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.textContent = '×';
+        rmBtn.title = `Remove ${item.name} from browser storage`;
+        rmBtn.addEventListener('click', async () => {
+          await deletePaletteFromDb(item.name);
+          await renderPaletteList();
+          setStatus(`Removed saved palette ${item.name} (reload to clear from panel)`);
+        });
+
+        row.append(nameEl, dlBtn, rmBtn);
+        paletteList.appendChild(row);
+      }
+    }
+
+    async function restoreSavedPalettes() {
+      const w = frame.contentWindow;
+      if (!isMs3(currentVersion) || !w || !w.ms3 || typeof w.ms3.loadPalette !== 'function') return;
+      const items = await listSavedPalettes();
+      for (const item of items) {
+        try {
+          await w.ms3.loadPalette(new Uint8Array(item.data), item.name);
+        } catch (err) {
+          console.warn('Failed to restore palette', item.name, err);
+        }
+      }
+      await renderPaletteList();
+    }
+
+    paletteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      paletteMenu.classList.toggle('hidden');
+      if (!paletteMenu.classList.contains('hidden')) {
+        renderPaletteList();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (!paletteWrap.contains(e.target)) {
+        paletteMenu.classList.add('hidden');
+      }
+    });
+
+    paletteInput.addEventListener('change', async () => {
+      const files = Array.from(paletteInput.files || []);
+      paletteInput.value = '';
+      if (!files.length) return;
+      const w = frame.contentWindow;
+      if (!w || !w.ms3 || typeof w.ms3.loadPalette !== 'function') {
+        setStatus('Custom palettes are only supported in 3.6.2');
+        return;
+      }
+      let loaded = 0;
+      for (const file of files) {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const res = await w.ms3.loadPalette(bytes, file.name);
+          if (!res || !res.ok) throw new Error((res && res.error) || 'loadPalette failed');
+          await savePaletteToDb(file.name, bytes);
+          loaded += 1;
+        } catch (err) {
+          setStatus(`Palette failed (${file.name}): ${err.message}`);
+        }
+      }
+      await renderPaletteList();
+      if (loaded > 0) {
+        setStatus(`Loaded ${loaded} custom palette${loaded > 1 ? 's' : ''}`);
+      }
+      paletteMenu.classList.add('hidden');
+    });
+
     function launchVersion(ver) {
       if (readyPoll) clearInterval(readyPoll);
       currentVersion = ver;
       sampleBtn.disabled = true;
       saveBtn.disabled = true;
+      paletteBtn.disabled = true;
+      paletteMenu.classList.add('hidden');
+      paletteWrap.classList.toggle('hidden', !isMs3(ver));
       noticesLink.href = `./${ver}/THIRD_PARTY_NOTICES.txt`;
 
       const url = new URL(window.location.href);
@@ -349,7 +593,11 @@
           readyPoll = null;
           sampleBtn.disabled = false;
           saveBtn.disabled = false;
+          paletteBtn.disabled = !isMs3(ver);
           setStatus(`Ready (${ver})`);
+          if (isMs3(ver)) {
+            restoreSavedPalettes();
+          }
         } else if (Date.now() - started > 90000) {
           clearInterval(readyPoll);
           readyPoll = null;
