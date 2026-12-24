@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/web/appjs/distr/muapi.js b/src/web/appjs/distr/muapi.js
+--- a/src/web/appjs/distr/muapi.js
++++ b/src/web/appjs/distr/muapi.js
+@@ -19,8 +19,13 @@
+ async function createMuApi(config) {
+ 
+     if (!config.soundFont) {
+-        const directoryUrl = new URL('./', window.location.href).toString();
+-        config.soundFont = directoryUrl + "/" + DEFAULT_SOUNDFONT
++        const p = new URLSearchParams(window.location.search);
++        const rawBase = p.get('assets') || '';
++        const directoryUrl = rawBase
++            ? (rawBase.endsWith('/') ? rawBase : rawBase + '/')
++            : new URL('./', window.location.href).toString();
++        const v = p.get('v') || p.get('cb');
++        config.soundFont = directoryUrl + DEFAULT_SOUNDFONT + (v ? `?v=${encodeURIComponent(v)}` : '');
+     }
+ 
+     MuApi.Module = await MuImpl.loadModule(config)
+diff --git a/src/web/appjs/distr/muimpl.js b/src/web/appjs/distr/muimpl.js
+--- a/src/web/appjs/distr/muimpl.js
++++ b/src/web/appjs/distr/muimpl.js
+@@ -75,7 +75,10 @@
+     // Initialize the worker.
+     Module.worker = new Worker("distr/audioworker.js")
+ 
+-    var museAudioUrl = new URL("MuseAudio.js", window.location) + "";
++    const p = new URLSearchParams(window.location.search);
++    const rawBase = p.get('assets') || '';
++    const audioBase = rawBase ? (rawBase.endsWith('/') ? rawBase : rawBase + '/') : window.location;
++    var museAudioUrl = new URL("MuseAudio.js", audioBase) + "";
+ 
+     Module.worker.onmessage = function(event) {
+         if (event.data.type == "WORKER_INITED") {
+@@ -114,8 +117,11 @@
+             soundFont: opt.soundFont,
+ 
+             locateFile: function(path, prefix) {
+-                const v = new URLSearchParams(window.location.search).get('v');
+-                return (prefix || '') + path + (v ? `?v=${encodeURIComponent(v)}` : '');
++                const p = new URLSearchParams(window.location.search);
++                const rawBase = p.get('assets') || '';
++                const base = rawBase ? (rawBase.endsWith('/') ? rawBase : rawBase + '/') : (prefix || '');
++                const v = p.get('v') || p.get('cb');
++                return base + path.replace(/^\.?\//, '') + (v ? `?v=${encodeURIComponent(v)}` : '');
+             },
+ 
+             // called from cpp
+diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
+--- a/src/web/appjs/viewer/viewer.html
++++ b/src/web/appjs/viewer/viewer.html
+@@ -81,6 +81,22 @@
+         showUi(spinner);
+         status.innerHTML = 'Loading...';
+ 
++        const params = new URLSearchParams(window.location.search);
++        const rawAssets = params.get('assets') || '';
++        const assetsBase = rawAssets ? (rawAssets.endsWith('/') ? rawAssets : rawAssets + '/') : '';
++        const assetVer = params.get('v') || params.get('cb') || '';
++        if (typeof window.MuseScoreStudio_entry !== 'function') {
++          await new Promise((resolve, reject) => {
++            const s = document.createElement('script');
++            if (assetsBase) s.crossOrigin = 'anonymous';
++            const base = assetsBase || './';
++            s.src = base + 'MuseScoreStudio.js' + (assetVer ? `?v=${encodeURIComponent(assetVer)}` : '');
++            s.onload = resolve;
++            s.onerror = () => reject(new Error('Failed to load ' + s.src));
++            document.body.appendChild(s);
++          });
++        }
++
+         window.muapi = await createMuApi({
+ 
+           // properties
+@@ -125,6 +141,5 @@
+         console.error(e.stack);
+     }
+     </script>
+-    <script src="MuseScoreStudio.js"></script> 
+   </body>
+ </html>

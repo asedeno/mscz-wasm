@@ -496,9 +496,12 @@
         }
       ],
       locateFile: function(path) {
-        const cb = hostConfig.cacheBust || urlParams.get('cb');
-        if (!cb) return path;
-        return path + (path.includes('?') ? '&' : '?') + 'cb=' + encodeURIComponent(cb);
+        const rawBase = hostConfig.assetsUrl || urlParams.get('assets') || '';
+        const base = rawBase ? (rawBase.endsWith('/') ? rawBase : rawBase + '/') : '';
+        const cb = hostConfig.cacheBust || urlParams.get('cb') || urlParams.get('v');
+        const full = base ? base + path.replace(/^\.?\//, '') : path;
+        if (!cb) return full;
+        return full + (full.includes('?') ? '&' : '?') + 'cb=' + encodeURIComponent(cb);
       },
       print: function(text) { console.log('[ms3]', text); },
       printErr: function(text) { console.warn('[ms3]', text); },
@@ -509,9 +512,15 @@
   </script>
   <script>
     (function() {
+      const params = new URLSearchParams(window.location.search);
+      const hostCfg = window.MS3_CONFIG || {};
+      const rawBase = hostCfg.assetsUrl || params.get('assets') || '';
+      const base = rawBase ? (rawBase.endsWith('/') ? rawBase : rawBase + '/') : '';
+      const cb = hostCfg.cacheBust || params.get('cb') || params.get('v');
       const s = document.createElement('script');
-      const cb = (window.MS3_CONFIG && window.MS3_CONFIG.cacheBust) || new URLSearchParams(window.location.search).get('cb');
-      s.src = cb ? 'mscore.js?cb=' + encodeURIComponent(cb) : 'mscore.js';
+      if (base) s.crossOrigin = 'anonymous';
+      const src = base ? base + 'mscore.js' : 'mscore.js';
+      s.src = cb ? src + '?cb=' + encodeURIComponent(cb) : src;
       document.body.appendChild(s);
     })();
   </script>

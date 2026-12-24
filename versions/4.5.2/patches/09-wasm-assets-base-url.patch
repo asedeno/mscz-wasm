@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/webbridge/distr/muimpl.js b/src/webbridge/distr/muimpl.js
+--- a/src/webbridge/distr/muimpl.js
++++ b/src/webbridge/distr/muimpl.js
+@@ -48,8 +48,11 @@
+             print: (text) => { console.log('[ms45]', text); },
+             printErr: (text) => { console.warn('[ms45-err]', text); },
+             locateFile: function(path, prefix) {
+-                const v = new URLSearchParams(window.location.search).get('v');
+-                return (prefix || '') + path + (v ? `?v=${encodeURIComponent(v)}` : '');
++                const p = new URLSearchParams(window.location.search);
++                const rawBase = p.get('assets') || '';
++                const base = rawBase ? (rawBase.endsWith('/') ? rawBase : rawBase + '/') : (prefix || '');
++                const v = p.get('v') || p.get('cb');
++                return base + path.replace(/^\.?\//, '') + (v ? `?v=${encodeURIComponent(v)}` : '');
+             },
+         });
+ 
+diff --git a/src/webbridge/viewer/viewer.html b/src/webbridge/viewer/viewer.html
+--- a/src/webbridge/viewer/viewer.html
++++ b/src/webbridge/viewer/viewer.html
+@@ -28,7 +28,6 @@
+       <span id="tb-status">init</span>
+     </div>
+ 
+-    <script src="MuseScoreStudio.js"></script>
+     <script type="module">
+       import createMuApi from "./distr/muapi.js";
+ 
+@@ -56,8 +55,27 @@
+         setInterval(updateTestbar, 500);
+       }
+ 
++      const rawAssets = cfg.assetsUrl || params.get('assets') || '';
++      const assetsBase = rawAssets ? (rawAssets.endsWith('/') ? rawAssets : rawAssets + '/') : '';
++      const assetVer = params.get('v') || params.get('cb') || '';
++      const resolveAsset = (rel) => {
++        const url = (assetsBase || './') + rel.replace(/^\.?\//, '');
++        return assetVer ? `${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(assetVer)}` : url;
++      };
++
++      const entryReady = typeof window.MuseScoreStudio_entry === 'function'
++        ? Promise.resolve()
++        : new Promise((resolve, reject) => {
++            const s = document.createElement('script');
++            if (assetsBase) s.crossOrigin = 'anonymous';
++            s.src = resolveAsset('MuseScoreStudio.js');
++            s.onload = resolve;
++            s.onerror = () => reject(new Error('Failed to load ' + s.src));
++            document.body.appendChild(s);
++          });
++
+       // Prefetch MS Basic.sf3 in parallel with WebAssembly compilation
+-      const sfUrl = cfg.soundFontUrl !== undefined ? cfg.soundFontUrl : './sound/MS%20Basic.sf3';
++      const sfUrl = cfg.soundFontUrl !== undefined ? cfg.soundFontUrl : resolveAsset('sound/MS%20Basic.sf3');
+       const sfPromise = sfUrl
+         ? fetch(sfUrl)
+             .then(r => (r.ok ? r.arrayBuffer() : null))
+@@ -72,6 +90,7 @@
+         let onLoadedResolve;
+         const onLoadedDone = new Promise(r => { onLoadedResolve = r; });
+ 
++        await entryReady;
+         window.muapi = await createMuApi({
+           screen,
+           onLoaded: () => {
