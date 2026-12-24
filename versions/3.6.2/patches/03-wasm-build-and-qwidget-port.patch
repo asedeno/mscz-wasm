@@ -234,7 +234,7 @@ index 7c4f733a73..426f3076d3 100644
 +    list(APPEND QT_INCLUDES ${Qt5${_component}_INCLUDE_DIRS})
 +    add_definitions(${Qt5${_component}_DEFINITIONS})
 +  endforeach()
-+  add_definitions(-DQ_OS_WASM -DQT_STATICPLUGIN -DQT_NO_DEBUG -DQT_NO_PRINTER)
++  add_definitions(-DQ_OS_WASM= -DQT_STATICPLUGIN -DQT_NO_DEBUG -DQT_NO_PRINTER)
 +  if (NOT QCANVAS2D_LIBRARY)
 +    set(QCANVAS2D_LIBRARY "${QT_WASM_PREFIX}/plugins/platforms/libqcanvas2d.a")
 +  endif ()
