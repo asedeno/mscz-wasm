@@ -28,7 +28,15 @@ export QT_ROOT_DIR="${QT_ROOT_DIR:-/opt/qt/6.10.2/wasm_singlethread}"
 export CMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
 export CMAKE_TOOLCHAIN_FILE="${QT_ROOT_DIR}/lib/cmake/Qt6/qt.toolchain.cmake"
 export CCACHE_DIR="${CCACHE_DIR:-${BUILD_DIR}/ccache}"
-mkdir -p "${CCACHE_DIR}"
+export EM_CACHE="${EM_CACHE:-${BUILD_DIR}/emcache}"
+mkdir -p "${CCACHE_DIR}" "${EM_CACHE}"
+
+# Seed writable EM_CACHE from pre-warmed image cache for non-root Docker builds
+EMSDK_CACHE_SRC="${EMSDK:-/opt/emsdk}/upstream/emscripten/cache"
+if [ -d "${EMSDK_CACHE_SRC}" ] && [ ! -d "${EM_CACHE}/sysroot" ]; then
+    echo "=== Seeding EM_CACHE from ${EMSDK_CACHE_SRC} ==="
+    cp -r --no-preserve=ownership "${EMSDK_CACHE_SRC}/." "${EM_CACHE}/"
+fi
 
 echo "=== Toolchain versions ==="
 emcc --version
