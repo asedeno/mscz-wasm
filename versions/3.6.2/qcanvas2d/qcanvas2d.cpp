@@ -270,10 +270,14 @@ EM_JS(void, qcanvas2d_js_init, (), {
         return false;
     }
 
+    function isEditableDomTarget(el) {
+        if (!el || el === canvas || el === document.body) return false;
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return true;
+        return Boolean(el.isContentEditable);
+    }
+
     window.addEventListener('keydown', (e) => {
-        if (document.activeElement && document.activeElement !== canvas &&
-            document.activeElement !== document.body &&
-            (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
+        if (e.defaultPrevented || isEditableDomTarget(document.activeElement)) {
             return;
         }
         if (shouldAllowBrowserKey(e)) return;
@@ -313,9 +317,7 @@ EM_JS(void, qcanvas2d_js_init, (), {
     });
 
     window.addEventListener('keyup', (e) => {
-        if (document.activeElement && document.activeElement !== canvas &&
-            document.activeElement !== document.body &&
-            (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA')) {
+        if (e.defaultPrevented || isEditableDomTarget(document.activeElement)) {
             return;
         }
         if (shouldAllowBrowserKey(e)) return;
@@ -334,6 +336,9 @@ EM_JS(void, qcanvas2d_js_init, (), {
     });
 
     window.addEventListener('paste', (e) => {
+        if (e.defaultPrevented || isEditableDomTarget(document.activeElement)) {
+            return;
+        }
         if (window.__qcanvas2dPendingPasteTimer) {
             clearTimeout(window.__qcanvas2dPendingPasteTimer);
             window.__qcanvas2dPendingPasteTimer = 0;
@@ -376,6 +381,12 @@ EM_JS(void, qcanvas2d_js_write_clipboard, (const char *utf8Text), {
     }
 });
 
+EM_JS(void, qcanvas2d_js_set_internal_copy, (int active), {
+    if (typeof window !== 'undefined') {
+        window.__qcanvas2dInternalCopyActive = (active !== 0);
+    }
+});
+
 EM_JS(void, qcanvas2d_js_blit, (const uchar *rgbaPtr, int fullW, int fullH, int dx, int dy, int dw, int dh), {
     if (typeof window === 'undefined') return;
     const ctx = window.__qcanvas2dCtx;
@@ -415,9 +426,13 @@ EM_JS(int, qcanvas2d_js_pop_event, (int *outInts, double *outDpr, char *strBuf1,
     HEAPF64[outDpr >> 3] = ev.dpr || 1.0;
 
     function writeUtf8(str, dst, cap) {
-        if (!str) { HEAPU8[dst] = 0; return; }
+        if (!str || cap <= 1) { HEAPU8[dst] = 0; return; }
         const enc = new TextEncoder().encode(str);
-        const n = Math.min(enc.length, cap - 1);
+        let n = Math.min(enc.length, cap - 1);
+        if (n < enc.length) {
+            // Back up to a valid UTF-8 code point boundary
+            while (n > 0 && (enc[n] & 0xc0) === 0x80) --n;
+        }
         HEAPU8.set(enc.subarray(0, n), dst);
         HEAPU8[dst + n] = 0;
     }
@@ -654,6 +669,7 @@ void QCanvas2dClipboard::setMimeData(QMimeData *data, QClipboard::Mode mode)
     delete m_data;
     m_data = data;
     m_ownsRichInternal = (m_data && !m_data->hasText() && !m_data->formats().isEmpty());
+    qcanvas2d_js_set_internal_copy(m_ownsRichInternal ? 1 : 0);
     if (m_data && m_data->hasText()) {
         const QByteArray utf8 = m_data->text().toUtf8();
         qcanvas2d_js_write_clipboard(utf8.constData());
@@ -666,9 +682,9 @@ bool QCanvas2dClipboard::supportsMode(QClipboard::Mode mode) const
     return mode == QClipboard::Clipboard;
 }
 
-bool QCanvas2dClipboard::ownsMode(QClipboard::Mode) const
+bool QCanvas2dClipboard::ownsMode(QClipboard::Mode mode) const
 {
-    return false;
+    return mode == QClipboard::Clipboard && m_data != nullptr;
 }
 
 void QCanvas2dClipboard::setBrowserPlainText(const QString &text, bool allowOverwriteRich)
@@ -917,6 +933,7 @@ void QCanvas2dWindow::moveOuterBy(const QPoint &delta)
     if (next.top() < m_margins.top()) next.moveTop(m_margins.top());
     if (next.left() > sr.right() - 48) next.moveLeft(sr.right() - 48);
     if (next.top() > sr.bottom() - 24) next.moveTop(sr.bottom() - 24);
+    m_normalGeometry = next;
     applyGeometry(next);
 }
 
@@ -953,7 +970,7 @@ void QCanvas2dWindow::setVisible(bool visible)
         QPlatformWindow::setGeometry(g);
         integ->raiseWindow(this);
         QWindowSystemInterface::handleGeometryChange(window(), g);
-        if (window()->type() != Qt::ToolTip)
+        if (window()->type() != Qt::ToolTip && window()->type() != Qt::Popup)
             QWindowSystemInterface::handleWindowActivated(window());
         QWindowSystemInterface::handleExposeEvent(window(), QRect(QPoint(0, 0), g.size()));
         integ->markDirty(outerGeometry());
@@ -964,8 +981,10 @@ void QCanvas2dWindow::setVisible(bool visible)
         const auto &stack = integ->windowStack();
         for (int i = stack.size() - 1; i >= 0; --i) {
             QCanvas2dWindow *cand = stack.at(i);
-            if (cand != this && cand->isVisible() && cand->window()->type() != Qt::ToolTip) {
+            if (cand != this && cand->isVisible() && cand->window()->type() != Qt::ToolTip && cand->window()->type() != Qt::Popup) {
                 QWindowSystemInterface::handleWindowActivated(cand->window());
+                if (cand->hasDecoration())
+                    integ->markDirty(cand->titleBarRect());
                 break;
             }
         }
@@ -974,7 +993,7 @@ void QCanvas2dWindow::setVisible(bool visible)
 
 void QCanvas2dWindow::requestActivateWindow()
 {
-    if (m_visible && window()->type() != Qt::ToolTip) {
+    if (m_visible && window()->type() != Qt::ToolTip && window()->type() != Qt::Popup) {
         QCanvas2dIntegration::instance()->raiseWindow(this);
         QWindowSystemInterface::handleWindowActivated(window());
     }
@@ -1374,6 +1393,10 @@ void QCanvas2dIntegration::raiseWindow(QCanvas2dWindow *win)
 {
     if (!win)
         return;
+    for (QCanvas2dWindow *other : m_windows) {
+        if (other != win && other->isVisible() && other->hasDecoration())
+            markDirty(other->titleBarRect());
+    }
     m_windows.removeAll(win);
     if (win->isPrimaryMainWindow()) {
         m_windows.prepend(win);
@@ -1417,7 +1440,7 @@ void QCanvas2dIntegration::compositeAndBlitIfDirty()
                          qMax(1, qRound(screenLogical.height() * dpr)));
 
     if (m_composite.size() != physSize || !qFuzzyCompare(m_composite.devicePixelRatio(), dpr)) {
-        m_composite = QImage(physSize, QImage::Format_RGBA8888);
+        m_composite = QImage(physSize, QImage::Format_RGBA8888_Premultiplied);
         m_composite.setDevicePixelRatio(dpr);
         m_allDirty = true;
     }
@@ -1669,8 +1692,13 @@ bool QCanvas2dIntegration::drainBrowserEvents()
             }
         }
 
-        if (!targetWin)
+        if (!targetWin) {
+            if (m_hoverWindow) {
+                QWindowSystemInterface::handleLeaveEvent(m_hoverWindow);
+                m_hoverWindow = nullptr;
+            }
             continue;
+        }
 
         if (evType == EvMouseDown) {
             if (targetWin->window()->type() != Qt::Popup && targetWin->window()->type() != Qt::ToolTip) {
