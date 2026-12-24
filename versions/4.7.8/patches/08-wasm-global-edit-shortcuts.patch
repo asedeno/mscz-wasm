@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/web/appshell/internal/applicationactioncontroller.cpp b/src/web/appshell/internal/applicationactioncontroller.cpp
+index c6c9aad3f1..050220ab13 100644
+--- a/src/web/appshell/internal/applicationactioncontroller.cpp
++++ b/src/web/appshell/internal/applicationactioncontroller.cpp
+@@ -21,6 +21,8 @@
+  */
+ #include "applicationactioncontroller.h"
+ 
++#include "context/uicontext.h"
++
+ #include "log.h"
+ 
+ using namespace mu::appshell;
+@@ -33,4 +35,69 @@ void ApplicationActionController::preInit()
+ 
+ void ApplicationActionController::init()
+ {
++    dispatcher()->reg(this, "action://copy", this, &ApplicationActionController::doGlobalCopy);
++    dispatcher()->reg(this, "action://cut", this, &ApplicationActionController::doGlobalCut);
++    dispatcher()->reg(this, "action://paste", this, &ApplicationActionController::doGlobalPaste);
++    dispatcher()->reg(this, "action://undo", this, &ApplicationActionController::doGlobalUndo);
++    dispatcher()->reg(this, "action://redo", this, &ApplicationActionController::doGlobalRedo);
++    dispatcher()->reg(this, "action://delete", this, &ApplicationActionController::doGlobalDelete);
++    dispatcher()->reg(this, "action://cancel", this, &ApplicationActionController::doGlobalCancel);
++}
++
++bool ApplicationActionController::hasProjectAndIsFocused() const
++{
++    bool hasProject = globalContext()->currentProject() != nullptr;
++    bool isFocused = uiContextResolver()->currentUiContext() == context::UiCtxProjectFocused;
++    return hasProject && isFocused;
++}
++
++void ApplicationActionController::doGlobalCopy()
++{
++    if (hasProjectAndIsFocused()) {
++        dispatcher()->dispatch("action://notation/copy");
++    }
++}
++
++void ApplicationActionController::doGlobalCut()
++{
++    if (hasProjectAndIsFocused()) {
++        dispatcher()->dispatch("action://notation/cut");
++    }
++}
++
++void ApplicationActionController::doGlobalPaste()
++{
++    if (hasProjectAndIsFocused()) {
++        dispatcher()->dispatch("action://notation/paste");
++    }
++}
++
++void ApplicationActionController::doGlobalUndo()
++{
++    if (hasProjectAndIsFocused()) {
++        dispatcher()->dispatch("action://notation/undo");
++    }
++}
++
++void ApplicationActionController::doGlobalRedo()
++{
++    if (hasProjectAndIsFocused()) {
++        dispatcher()->dispatch("action://notation/redo");
++    }
++}
++
++void ApplicationActionController::doGlobalDelete()
++{
++    if (hasProjectAndIsFocused()) {
++        dispatcher()->dispatch("action://notation/delete");
++    }
++}
++
++void ApplicationActionController::doGlobalCancel()
++{
++    if (hasProjectAndIsFocused()) {
++        dispatcher()->dispatch("action://notation/cancel");
++    } else {
++        dispatcher()->dispatch("nav-escape");
++    }
+ }
+diff --git a/src/web/appshell/internal/applicationactioncontroller.h b/src/web/appshell/internal/applicationactioncontroller.h
+index e1840a7f4d..4a874f385b 100644
+--- a/src/web/appshell/internal/applicationactioncontroller.h
++++ b/src/web/appshell/internal/applicationactioncontroller.h
+@@ -29,12 +29,16 @@
+ 
+ #include "modularity/ioc.h"
+ #include "actions/iactionsdispatcher.h"
++#include "context/iglobalcontext.h"
++#include "context/iuicontextresolver.h"
+ 
+ namespace mu::appshell {
+ class ApplicationActionController : public QObject, public muse::Contextable, public muse::actions::Actionable,
+     public muse::async::Asyncable
+ {
+     muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher = { this };
++    muse::ContextInject<mu::context::IGlobalContext> globalContext = { this };
++    muse::ContextInject<mu::context::IUiContextResolver> uiContextResolver = { this };
+ 
+ public:
+     ApplicationActionController(const muse::modularity::ContextPtr& iocCtx)
+@@ -44,6 +48,15 @@ public:
+     void init();
+ 
+ private:
++    bool hasProjectAndIsFocused() const;
++
++    void doGlobalCopy();
++    void doGlobalCut();
++    void doGlobalPaste();
++    void doGlobalUndo();
++    void doGlobalRedo();
++    void doGlobalDelete();
++    void doGlobalCancel();
+ };
+ }
+ 
+diff --git a/src/web/appshell/internal/applicationuiactions.cpp b/src/web/appshell/internal/applicationuiactions.cpp
+index 44a2d99b65..a65c139af7 100644
+--- a/src/web/appshell/internal/applicationuiactions.cpp
++++ b/src/web/appshell/internal/applicationuiactions.cpp
+@@ -156,6 +156,60 @@ const UiActionList ApplicationUiActions::m_actions = {
+              TranslatableString("action", "&Status bar"),
+              TranslatableString("action", "Show/hide status bar"),
+              Checkable::Yes
++             ),
++
++    UiAction("action://copy",
++             { "action://notation/copy" },
++             mu::context::UiCtxAny,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "&Copy"),
++             TranslatableString("action", "Copy"),
++             IconCode::Code::COPY
++             ),
++    UiAction("action://cut",
++             { "action://notation/cut" },
++             mu::context::UiCtxAny,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Cu&t"),
++             TranslatableString("action", "Cut"),
++             IconCode::Code::CUT
++             ),
++    UiAction("action://paste",
++             { "action://notation/paste" },
++             mu::context::UiCtxAny,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Past&e"),
++             TranslatableString("action", "Paste"),
++             IconCode::Code::PASTE
++             ),
++    UiAction("action://undo",
++             { "action://notation/undo" },
++             mu::context::UiCtxAny,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Undo"),
++             TranslatableString("action", "Undo"),
++             IconCode::Code::UNDO
++             ),
++    UiAction("action://redo",
++             { "action://notation/redo" },
++             mu::context::UiCtxAny,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "Redo"),
++             TranslatableString("action", "Redo"),
++             IconCode::Code::REDO
++             ),
++    UiAction("action://delete",
++             { "action://notation/delete" },
++             mu::context::UiCtxAny,
++             mu::context::CTX_ANY,
++             TranslatableString("action", "De&lete"),
++             TranslatableString("action", "Delete"),
++             IconCode::Code::DELETE_TANK
++             ),
++    UiAction("action://cancel",
++             { "action://notation/cancel" },
++             mu::context::UiCtxAny,
++             mu::context::CTX_ANY
+              )
+ };
+ 
