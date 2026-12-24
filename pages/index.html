@@ -298,25 +298,30 @@
         if (!res || !res.ok || !res.data) throw new Error((res && res.error) || 'saveMscz failed');
         return { bytes: new Uint8Array(res.data), filename: res.filename || currentFilename };
       }
-      if (w.muapi && typeof w.muapi.saveScoreData === 'function') {
-        const data = await w.muapi.saveScoreData(20000);
-        return { bytes: new Uint8Array(data), filename: currentFilename };
-      }
-      if (w.Module && typeof w.Module._save === 'function') {
+      const mod = (w.muapi && w.muapi.Module) || w.Module;
+      const triggerSave = (w.muapi && typeof w.muapi.saveScoreData === 'function')
+        ? () => w.muapi.saveScoreData()
+        : (mod && typeof mod._save === 'function' ? () => mod._save() : null);
+      if (mod && triggerSave) {
         const bytes = await new Promise((resolve, reject) => {
-          const prev = w.muapi && w.muapi.onProjectSaved;
+          const prev = mod.onProjectSaved;
           const timer = setTimeout(() => {
-            if (w.muapi) w.muapi.onProjectSaved = prev;
+            mod.onProjectSaved = prev;
             reject(new Error('Timed out waiting for save'));
           }, 20000);
-          if (w.muapi) {
-            w.muapi.onProjectSaved = (data) => {
-              clearTimeout(timer);
-              w.muapi.onProjectSaved = prev;
-              resolve(new Uint8Array(data));
-            };
-          }
-          w.Module._save();
+          mod.onProjectSaved = (data) => {
+            clearTimeout(timer);
+            mod.onProjectSaved = prev;
+            if (typeof prev === 'function') {
+              try { prev(data); } catch (_) {}
+            }
+            if (!data || !data.length) {
+              reject(new Error('Save returned empty data'));
+              return;
+            }
+            resolve(new Uint8Array(data));
+          };
+          triggerSave();
         });
         return { bytes, filename: currentFilename };
       }
