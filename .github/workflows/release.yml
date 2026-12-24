@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       versions:
-        description: 'Comma-separated versions to build (empty = all: 3.6.2,4.5.2,4.7.8)'
+        description: 'Comma-separated versions to build (empty = all in versions/)'
         required: false
         default: ''
 
@@ -161,26 +161,42 @@ jobs:
           tar -C /tmp/orch-stage -czf /tmp/release-artifacts/mscz-wasm-orchestrator.tar.gz .
 
       - name: Verify multi-version orchestrator end-to-end
+        shell: python3 {0}
         run: |
-          for v in 3.6.2 4.5.2 4.7.8; do
-            if [ -f "/tmp/release-artifacts/mscz-wasm-${v}.tar.gz" ]; then
-              mkdir -p "/tmp/orch-test/${v}"
-              tar -xzf "/tmp/release-artifacts/mscz-wasm-${v}.tar.gz" -C "/tmp/orch-test/${v}" cli
-            fi
-          done
-          if [ -f /tmp/orch-test/3.6.2/cli/mscore-cli.wasm ] && [ -f /tmp/orch-test/4.5.2/cli/mscore-cli.wasm ] && [ -f /tmp/orch-test/4.7.8/cli/mscore-cli.wasm ]; then
-            cat > /tmp/orch-test/engines.json <<'EOF'
-          {
-            "default_engine": "4.7.8",
-            "engines": {
-              "3.6.2": { "dir": "./3.6.2/cli" },
-              "4.5.2": { "dir": "./4.5.2/cli" },
-              "4.7.8": { "dir": "./4.7.8/cli" }
-            }
-          }
-          EOF
-            node orchestrator/verify_orchestrator.cjs --config /tmp/orch-test/engines.json
-          fi
+          import json, pathlib, subprocess, tarfile
+
+          art_dir = pathlib.Path('/tmp/release-artifacts')
+          test_dir = pathlib.Path('/tmp/orch-test')
+          test_dir.mkdir(parents=True, exist_ok=True)
+
+          def ver_key(v):
+              return tuple(int(x) for x in v.split('.'))
+
+          engines = {}
+          found = []
+          for p in sorted(pathlib.Path('versions').glob('*/version.json')):
+              ver = json.loads(p.read_text())['version']
+              tb = art_dir / f'mscz-wasm-{ver}.tar.gz'
+              if not tb.is_file():
+                  continue
+              dest = test_dir / ver
+              dest.mkdir(parents=True, exist_ok=True)
+              with tarfile.open(tb, 'r:gz') as tf:
+                  members = [m for m in tf.getmembers() if m.name == 'cli' or m.name.startswith('cli/')]
+                  tf.extractall(dest, members=members, filter='data')
+              if (dest / 'cli' / 'mscore-cli.wasm').is_file():
+                  engines[ver] = {'dir': f'./{ver}/cli'}
+                  found.append(ver)
+
+          if found:
+              found.sort(key=ver_key)
+              cfg_path = test_dir / 'engines.json'
+              cfg = {'default_engine': found[-1], 'engines': engines}
+              cfg_path.write_text(json.dumps(cfg, indent=2) + '\n')
+              subprocess.run(
+                  ['node', 'orchestrator/verify_orchestrator.cjs', '--config', str(cfg_path)],
+                  check=True,
+              )
 
       - name: Generate release-manifest.json and SHA256SUMS.txt
         shell: python3 {0}

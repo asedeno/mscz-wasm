@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// End-to-end verification suite for the MIT multi-version MuseScore Wasm orchestrator
-// across 3.6.2 (GPL-2.0-only), 4.5.2 (GPL-3.0-only), and 4.7.8 (GPL-3.0-only).
+// End-to-end verification suite for the MIT multi-version MuseScore Wasm orchestrator.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -15,6 +14,16 @@ const SOCK = `/tmp/mscore-orchestrator-verify-${process.pid}.sock`;
 const SCORE_MS3 = path.resolve(__dirname, '../test-fixtures/MuseScore_3.6.2.mscz');
 const SCORE_MS4 = path.resolve(__dirname, '../test-fixtures/MuseScore_4.5.2.mscz');
 
+function compareSemver(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 function resolveConfigPath(argv) {
   let cfgPath = null;
   for (let i = 0; i < argv.length; i++) {
@@ -27,19 +36,33 @@ function resolveConfigPath(argv) {
       cfgPath = path.resolve(argv[i]);
     }
   }
-  if (cfgPath) return { configPath: cfgPath, tempConfig: false };
+  if (cfgPath) {
+    const manifest = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    return { configPath: cfgPath, manifest, tempConfig: false };
+  }
 
-  const tmpCfg = `/tmp/mscore-orchestrator-verify-${process.pid}.json`;
+  const versionsDir = path.resolve(__dirname, '../versions');
+  const engines = {};
+  const found = [];
+  for (const entry of fs.readdirSync(versionsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const vj = path.join(versionsDir, entry.name, 'version.json');
+    if (!fs.existsSync(vj)) continue;
+    const meta = JSON.parse(fs.readFileSync(vj, 'utf8'));
+    const cliSub = (meta.outputs && meta.outputs.cli) || 'out-cli';
+    engines[meta.version] = { dir: path.resolve(__dirname, `../build/${meta.version}/${cliSub}`) };
+    found.push(meta.version);
+  }
+  found.sort(compareSemver);
+  assert.ok(found.length > 0, 'No versions found under versions/*/version.json');
+
   const manifest = {
-    default_engine: '4.7.8',
-    engines: {
-      '3.6.2': { dir: path.resolve(__dirname, '../build/3.6.2/out') },
-      '4.5.2': { dir: path.resolve(__dirname, '../build/4.5.2/out-cli') },
-      '4.7.8': { dir: path.resolve(__dirname, '../build/4.7.8/out-cli') },
-    },
+    default_engine: found[found.length - 1],
+    engines,
   };
+  const tmpCfg = `/tmp/mscore-orchestrator-verify-${process.pid}.json`;
   fs.writeFileSync(tmpCfg, JSON.stringify(manifest, null, 2) + '\n');
-  return { configPath: tmpCfg, tempConfig: true };
+  return { configPath: tmpCfg, manifest, tempConfig: true };
 }
 
 function httpReq(socketPath, method, reqPath, bodyBuf = null, extraHeaders = {}) {
@@ -104,7 +127,11 @@ async function waitForHealth(sock, timeoutMs = 10000) {
 }
 
 (async () => {
-  const { configPath, tempConfig } = resolveConfigPath(process.argv.slice(2));
+  const { configPath, manifest, tempConfig } = resolveConfigPath(process.argv.slice(2));
+  const engineList = Object.keys(manifest.engines || {}).sort(compareSemver);
+  assert.ok(engineList.length > 0, 'Config must define at least one engine');
+  const expectedDefault = manifest.default_engine || engineList[0];
+
   const daemon = spawn(process.execPath, [
     ORCHESTRATOR,
     '--unix-socket', SOCK,
@@ -124,83 +151,99 @@ async function waitForHealth(sock, timeoutMs = 10000) {
     assert.equal(h0.ok, true);
     assert.equal(h0.scaled_to_zero, true);
     assert.equal(h0.workers_total, 0);
-    assert.equal(h0.default_engine, '4.7.8');
+    assert.equal(h0.default_engine, expectedDefault);
 
     const engResp = await httpReq(SOCK, 'GET', '/engines');
     assert.equal(engResp.status, 200);
     const engData = JSON.parse(engResp.body.toString('utf8'));
-    assert.deepEqual(Object.keys(engData.engines).sort(), ['3.6.2', '4.5.2', '4.7.8']);
+    assert.deepEqual(Object.keys(engData.engines).sort(compareSemver), engineList);
     const idlePssMb = (readPssKb(daemon.pid) || 0) / 1024;
-    console.log(`[PASS] Scale-to-zero startup: engines=[3.6.2, 4.5.2, 4.7.8], idle coordinator Pss=${idlePssMb.toFixed(1)} MB`);
+    console.log(`[PASS] Scale-to-zero startup: engines=[${engineList.join(', ')}], default=${expectedDefault}, idle coordinator Pss=${idlePssMb.toFixed(1)} MB`);
 
     const ms3Buf = fs.readFileSync(SCORE_MS3);
     const ms4Buf = fs.readFileSync(SCORE_MS4);
+    const ms3Engines = engineList.filter((v) => v.startsWith('3.'));
+    const ms4Engines = engineList.filter((v) => v.startsWith('4.'));
+    const lastMs4 = ms4Engines[ms4Engines.length - 1] || null;
+    let jobsRun = 0;
 
-    // 2. Render MS3 score via 3.6.2 (GPL-2.0-only) using query param ?engine=3.6.2
-    const r362 = await httpReq(SOCK, 'POST', '/render?engine=3.6.2&formats=png,pdf&dpi=144&grayscale=1&scope=full', ms3Buf);
-    assert.equal(r362.status, 200, `3.6.2 render failed: ${r362.body.toString('utf8').slice(0, 300)}`);
-    assert.equal(r362.headers['x-render-engine'], '3.6.2');
-    const e362 = parseTar(r362.body);
-    const png362 = e362.filter((e) => e.name.endsWith('.png'));
-    const pdf362 = e362.filter((e) => e.name.endsWith('.pdf'));
-    assert.ok(png362.length >= 1 && pdf362.length === 1);
-    assert.equal(png362[0].data[25], 0, '3.6.2 PNG expected color_type=0');
-    assert.equal(pdf362[0].data.subarray(0, 5).toString('ascii'), '%PDF-');
-    console.log(`[PASS] 3.6.2 (GPL-2.0-only): ${png362.length} PNG(ct=0), ${pdf362.length} PDF (${r362.headers['x-render-elapsed-ms']} ms)`);
+    // 2. Render against every configured engine, rotating query/path/header routing styles
+    for (let i = 0; i < engineList.length; i++) {
+      const ver = engineList[i];
+      const isMs3 = ver.startsWith('3.');
+      const buf = isMs3 ? ms3Buf : ms4Buf;
+      const scope = (ver === lastMs4) ? 'parts' : 'full';
+      const formats = isMs3 ? 'png,pdf' : 'png,pdf,metajson';
+      const query = `formats=${formats}&dpi=144&grayscale=1&scope=${scope}`;
 
-    // 3. Render MS4 score via 4.5.2 (GPL-3.0-only) using path /render/4.5.2 -> triggers LRU eviction of 3.6.2 worker!
-    const r452 = await httpReq(SOCK, 'POST', '/render/4.5.2?formats=png,pdf,metajson&dpi=144&grayscale=1&scope=full', ms4Buf);
-    assert.equal(r452.status, 200, `4.5.2 render failed: ${r452.body.toString('utf8').slice(0, 300)}`);
-    assert.equal(r452.headers['x-render-engine'], '4.5.2');
-    const e452 = parseTar(r452.body);
-    const png452 = e452.filter((e) => e.name.endsWith('.png'));
-    const pdf452 = e452.filter((e) => e.name.endsWith('.pdf'));
-    assert.ok(png452.length >= 1 && pdf452.length === 1);
-    assert.equal(png452[0].data[25], 0, '4.5.2 PNG expected color_type=0');
-    const hAfter452 = JSON.parse((await httpReq(SOCK, 'GET', '/status')).body.toString('utf8'));
-    assert.equal(hAfter452.workers_total, 1, 'Global --workers 1 cap must be respected');
-    assert.ok(hAfter452.workers_evicted_lru >= 1, 'Expected LRU eviction of idle 3.6.2 worker');
-    console.log(`[PASS] 4.5.2 (GPL-3.0-only): ${png452.length} PNG(ct=0), ${pdf452.length} PDF, lru_evicted=${hAfter452.workers_evicted_lru} (${r452.headers['x-render-elapsed-ms']} ms)`);
+      let reqPath = `/render?engine=${encodeURIComponent(ver)}&${query}`;
+      let extraHeaders = {};
+      if (i % 3 === 1) {
+        reqPath = `/render/${encodeURIComponent(ver)}?${query}`;
+      } else if (i % 3 === 2) {
+        reqPath = `/render?${query}`;
+        extraHeaders = { 'X-Render-Engine': ver };
+      }
 
-    // 4. Render MS4 score via 4.7.8 (GPL-3.0-only) using X-Render-Engine header -> triggers LRU eviction of 4.5.2 worker!
-    const r478 = await httpReq(SOCK, 'POST', '/render?formats=png,pdf,metajson&dpi=144&grayscale=1&scope=parts', ms4Buf, { 'X-Render-Engine': '4.7.8' });
-    assert.equal(r478.status, 200, `4.7.8 render failed: ${r478.body.toString('utf8').slice(0, 300)}`);
-    assert.equal(r478.headers['x-render-engine'], '4.7.8');
-    const e478 = parseTar(r478.body);
-    const png478 = e478.filter((e) => e.name.endsWith('.png'));
-    const pdf478 = e478.filter((e) => e.name.endsWith('.pdf'));
-    assert.equal(pdf478.length, 8, `Expected 8 part PDFs from 4.7.8, got ${pdf478.length}`);
-    assert.ok(png478.length >= 8, `Expected >=8 part PNGs from 4.7.8, got ${png478.length}`);
-    assert.equal(png478[0].data[25], 0, '4.7.8 PNG expected color_type=0');
-    console.log(`[PASS] 4.7.8 (GPL-3.0-only): ${png478.length} part PNG(ct=0), ${pdf478.length} part PDF (${r478.headers['x-render-elapsed-ms']} ms)`);
+      const r = await httpReq(SOCK, 'POST', reqPath, buf, extraHeaders);
+      assert.equal(r.status, 200, `${ver} render failed: ${r.body.toString('utf8').slice(0, 300)}`);
+      assert.equal(r.headers['x-render-engine'], ver);
+      const entries = parseTar(r.body);
+      const pngs = entries.filter((e) => e.name.endsWith('.png'));
+      const pdfs = entries.filter((e) => e.name.endsWith('.pdf'));
+      if (scope === 'parts') {
+        assert.equal(pdfs.length, 8, `Expected 8 part PDFs from ${ver}, got ${pdfs.length}`);
+        assert.ok(pngs.length >= 8, `Expected >=8 part PNGs from ${ver}, got ${pngs.length}`);
+      } else {
+        assert.ok(pngs.length >= 1 && pdfs.length === 1, `Expected >=1 PNG and 1 PDF from ${ver}`);
+      }
+      assert.equal(pngs[0].data[25], 0, `${ver} PNG expected color_type=0`);
+      assert.equal(pdfs[0].data.subarray(0, 5).toString('ascii'), '%PDF-');
+      jobsRun++;
 
-    // 5. Auto-detection routing (?engine=auto) for both 3.x and 4.x scores
-    const rAuto3 = await httpReq(SOCK, 'POST', '/render?engine=auto&formats=png&dpi=144&grayscale=1&scope=full', ms3Buf);
-    assert.equal(rAuto3.status, 200, `engine=auto (3.x) failed: ${rAuto3.body.toString('utf8').slice(0, 300)}`);
-    assert.equal(rAuto3.headers['x-render-engine'], '3.6.2');
-    assert.ok(rAuto3.headers['x-render-detected-version'], 'Expected X-Render-Detected-Version header');
-    console.log(`[PASS] engine=auto (MS3): detected=${rAuto3.headers['x-render-detected-version']} -> routed to ${rAuto3.headers['x-render-engine']}`);
+      let lruNote = '';
+      if (i === 1) {
+        const hAfter = JSON.parse((await httpReq(SOCK, 'GET', '/status')).body.toString('utf8'));
+        assert.equal(hAfter.workers_total, 1, 'Global --workers 1 cap must be respected');
+        assert.ok(hAfter.workers_evicted_lru >= 1, 'Expected LRU eviction of previous idle worker');
+        lruNote = `, lru_evicted=${hAfter.workers_evicted_lru}`;
+      }
+      console.log(`[PASS] ${ver} (${scope}): ${pngs.length} PNG(ct=0), ${pdfs.length} PDF${lruNote} (${r.headers['x-render-elapsed-ms']} ms)`);
+    }
 
-    const rAuto4 = await httpReq(SOCK, 'POST', '/render?engine=auto&formats=png&dpi=144&grayscale=1&scope=full', ms4Buf);
-    assert.equal(rAuto4.status, 200, `engine=auto (4.x) failed: ${rAuto4.body.toString('utf8').slice(0, 300)}`);
-    assert.ok(rAuto4.headers['x-render-engine'].startsWith('4.'), `Expected 4.x engine, got ${rAuto4.headers['x-render-engine']}`);
-    assert.ok(rAuto4.headers['x-render-detected-version'], 'Expected X-Render-Detected-Version header');
-    console.log(`[PASS] engine=auto (MS4): detected=${rAuto4.headers['x-render-detected-version']} -> routed to ${rAuto4.headers['x-render-engine']}`);
+    // 3. Auto-detection routing (?engine=auto) for available 3.x and 4.x engines
+    if (ms3Engines.length > 0) {
+      const rAuto3 = await httpReq(SOCK, 'POST', '/render?engine=auto&formats=png&dpi=144&grayscale=1&scope=full', ms3Buf);
+      assert.equal(rAuto3.status, 200, `engine=auto (3.x) failed: ${rAuto3.body.toString('utf8').slice(0, 300)}`);
+      assert.ok(ms3Engines.includes(rAuto3.headers['x-render-engine']), `Expected 3.x engine, got ${rAuto3.headers['x-render-engine']}`);
+      assert.ok(rAuto3.headers['x-render-detected-version'], 'Expected X-Render-Detected-Version header');
+      jobsRun++;
+      console.log(`[PASS] engine=auto (MS3): detected=${rAuto3.headers['x-render-detected-version']} -> routed to ${rAuto3.headers['x-render-engine']}`);
+    }
 
-    // 6. Unknown engine & out_dir rejected cleanly
+    if (ms4Engines.length > 0) {
+      const rAuto4 = await httpReq(SOCK, 'POST', '/render?engine=auto&formats=png&dpi=144&grayscale=1&scope=full', ms4Buf);
+      assert.equal(rAuto4.status, 200, `engine=auto (4.x) failed: ${rAuto4.body.toString('utf8').slice(0, 300)}`);
+      assert.ok(ms4Engines.includes(rAuto4.headers['x-render-engine']), `Expected 4.x engine, got ${rAuto4.headers['x-render-engine']}`);
+      assert.ok(rAuto4.headers['x-render-detected-version'], 'Expected X-Render-Detected-Version header');
+      jobsRun++;
+      console.log(`[PASS] engine=auto (MS4): detected=${rAuto4.headers['x-render-detected-version']} -> routed to ${rAuto4.headers['x-render-engine']}`);
+    }
+
+    // 4. Unknown engine & out_dir rejected cleanly
     const rUnk = await httpReq(SOCK, 'POST', '/render?engine=9.9.9', ms4Buf);
     assert.equal(rUnk.status, 400);
     const rDisk = await httpReq(SOCK, 'POST', '/render?out_dir=/tmp/nope', ms4Buf);
     assert.equal(rDisk.status, 400);
     console.log(`[PASS] Rejected unknown engine (400) and out_dir (400)`);
 
-    // 7. Scale-to-zero idle eviction
+    // 5. Scale-to-zero idle eviction
     await new Promise((r) => setTimeout(r, 5200));
     const hIdle = JSON.parse((await httpReq(SOCK, 'GET', '/status')).body.toString('utf8'));
     assert.equal(hIdle.scaled_to_zero, true, `Expected scaled_to_zero=true, got ${JSON.stringify(hIdle)}`);
     assert.equal(hIdle.workers_total, 0);
     assert.ok(hIdle.workers_evicted_idle >= 1);
-    assert.equal(hIdle.jobs_completed, 5);
+    assert.equal(hIdle.jobs_completed, jobsRun);
     console.log(`[PASS] Idle scale-to-zero eviction: evicted_idle=${hIdle.workers_evicted_idle}, evicted_lru=${hIdle.workers_evicted_lru}, total_jobs=${hIdle.jobs_completed}`);
 
     console.log('ALL MULTI-VERSION ORCHESTRATOR CHECKS PASSED!');
