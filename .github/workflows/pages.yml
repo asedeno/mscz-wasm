@@ -75,6 +75,26 @@ jobs:
           cp pages/index.html "${SITE}/index.html"
           cp "${TMP}/release-manifest.json" "${SITE}/versions.json"
           cp test-fixtures/*.mscz "${SITE}/fixtures/"
+
+          # Stamp release tag onto relative JS imports/scripts inside 4.x viewer.html / muapi.js
+          # so browsers fetch updated JS wrappers + locateFile() Wasm assets without hard-refresh.
+          RELEASE="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1])).get('release', ''))" "${TMP}/release-manifest.json")"
+          if [ -n "${RELEASE}" ]; then
+            python3 - "${SITE}" "${RELEASE}" <<'PY'
+          import pathlib, re, sys
+          site, rel = pathlib.Path(sys.argv[1]), sys.argv[2]
+          for html in site.glob('*/viewer.html'):
+              text = html.read_text(encoding='utf-8')
+              text = re.sub(r'(src=["\'])([^"\':?]+\.js)(["\'])', rf'\1\2?v={rel}\3', text)
+              text = re.sub(r'(from\s+["\'])(\./[^"\'?]+\.js)(["\'])', rf'\1\2?v={rel}\3', text)
+              html.write_text(text, encoding='utf-8')
+          for js in site.glob('*/distr/muapi.js'):
+              text = js.read_text(encoding='utf-8')
+              text = re.sub(r'(from\s+["\'])(\./[^"\'?]+\.js)(["\'])', rf'\1\2?v={rel}\3', text)
+              js.write_text(text, encoding='utf-8')
+          PY
+          fi
+
           touch "${SITE}/.nojekyll"
           du -sh "${SITE}" "${SITE}"/*
           rm -rf "${TMP}"

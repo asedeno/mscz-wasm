@@ -238,7 +238,7 @@
     }
 
     function editorUrlFor(ver) {
-      const cb = cacheBust ? `&cb=${encodeURIComponent(cacheBust)}` : '';
+      const cb = cacheBust ? `&cb=${encodeURIComponent(cacheBust)}&v=${encodeURIComponent(cacheBust)}` : '';
       return isMs3(ver)
         ? `./${ver}/index.html?embed=1&theme=${encodeURIComponent(currentTheme)}${cb}`
         : `./${ver}/viewer.html?theme=${encodeURIComponent(currentTheme)}${cb}`;
