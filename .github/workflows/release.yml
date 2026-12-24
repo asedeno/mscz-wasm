@@ -167,6 +167,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Download all version artifacts
         uses: actions/download-artifact@v7
@@ -253,10 +255,40 @@ jobs:
           (art_dir / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
           print((art_dir / 'SHA256SUMS.txt').read_text())
 
+      - name: Determine release flags (latest / prerelease)
+        id: relflags
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: python3 {0}
+        env:
+          CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          import os, re, subprocess
+          cur = os.environ['CURRENT_TAG']
+          semver_re = re.compile(r'^v(\d+)\.(\d+)\.(\d+)(?:-(.+))?$')
+          m = semver_re.match(cur)
+          is_prerelease = bool(m and m.group(4))
+          if is_prerelease or not m:
+              is_latest = False
+          else:
+              cur_ver = tuple(int(x) for x in m.groups()[:3])
+              tags = subprocess.check_output(['git', 'tag', '-l', 'v*'], text=True).splitlines()
+              stable_vers = []
+              for t in tags:
+                  tm = semver_re.match(t.strip())
+                  if tm and not tm.group(4):
+                      stable_vers.append(tuple(int(x) for x in tm.groups()[:3]))
+              is_latest = cur_ver >= max(stable_vers, default=cur_ver)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f"make_latest={'true' if is_latest else 'false'}\n")
+              f.write(f"prerelease={'true' if is_prerelease else 'false'}\n")
+          print(f'Tag {cur}: make_latest={is_latest}, prerelease={is_prerelease}')
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
+          make_latest: ${{ steps.relflags.outputs.make_latest }}
+          prerelease: ${{ steps.relflags.outputs.prerelease }}
           files: |
             /tmp/release-artifacts/*.tar.gz
             /tmp/release-artifacts/SHA256SUMS.txt
