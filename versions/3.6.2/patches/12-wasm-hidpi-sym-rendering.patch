@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/libmscore/sym.cpp b/libmscore/sym.cpp
+--- a/libmscore/sym.cpp
++++ b/libmscore/sym.cpp
+@@ -6165,8 +6165,8 @@
+ 
+       QColor color(painter->pen().color());
+ 
+-      int pr           = painter->device()->devicePixelRatio();
+-      qreal pixelRatio = qreal(pr > 0 ? pr : 1);
++      qreal pr         = painter->device()->devicePixelRatioF();
++      qreal pixelRatio = pr > 0.0 ? pr : 1.0;
+       worldScale      *= pixelRatio;
+ //      if (worldScale < 1.0)
+ //            worldScale = 1.0;
+diff --git a/mscore/scoreview.cpp b/mscore/scoreview.cpp
+--- a/mscore/scoreview.cpp
++++ b/mscore/scoreview.cpp
+@@ -1101,8 +1101,10 @@
+       if (!_score)
+             return;
+       QPainter vp(this);
+-      vp.setRenderHint(QPainter::Antialiasing, preferences.getBool(PREF_UI_CANVAS_MISC_ANTIALIASEDDRAWING));
++      const bool aa = preferences.getBool(PREF_UI_CANVAS_MISC_ANTIALIASEDDRAWING);
++      vp.setRenderHint(QPainter::Antialiasing, aa);
+       vp.setRenderHint(QPainter::TextAntialiasing, true);
++      vp.setRenderHint(QPainter::SmoothPixmapTransform, aa);
+ 
+       paint(ev->rect(), vp);
+ 
