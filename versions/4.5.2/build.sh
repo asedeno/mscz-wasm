@@ -74,6 +74,8 @@ if [ "${BUILD_CLI}" = "1" ]; then
         -DMUSE_APP_BUILD_MODE="release" \
         -DMUSESCORE_REVISION="v4.5.2" \
         -DQHEADLESS_DIR="${QHEADLESS_DIR}" \
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
         -DMUSE_COMPILE_USE_CCACHE=ON \
         -DMUSE_COMPILE_USE_UNITY=ON
 
@@ -105,6 +107,8 @@ if [ "${BUILD_WEB}" = "1" ]; then
         -DMUSE_APP_BUILD_MODE="release" \
         -DMUSESCORE_REVISION="v4.5.2" \
         -DMUSE_WEB_ENABLE_AUDIO="${ENABLE_AUDIO}" \
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
         -DMUSE_COMPILE_USE_CCACHE=ON \
         -DMUSE_COMPILE_USE_UNITY=ON
 
