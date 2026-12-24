@@ -1,8 +1,8 @@
 {
   "version": "4.7.8",
   "upstream_repo": "https://github.com/musescore/MuseScore.git",
-  "upstream_ref": "00acf424eb",
-  "revision": "00acf42",
+  "upstream_ref": "v4.7.8",
+  "revision": "v4.7.8",
   "license": "GPL-3.0-only",
   "toolchain": "qt6-wasm",
   "adapter": "ms4",

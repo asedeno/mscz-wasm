@@ -1,10 +1,10 @@
 # MuseScore Studio 4.7.8 (`app-web` & Headless CLI WebAssembly)
 
-Native single-threaded WebAssembly build of **MuseScore Studio 4.7** (commit
-`00acf424eb`, version `4.7.8`) producing both the interactive browser editor
-(`out-web/`, `MUSESCORE_BUILD_CONFIGURATION=app-web` + `MuseAudio`) and the
-headless Node.js CLI/daemon (`out-cli/`, using the static MIT Qt 6 headless QPA
-in `../../shared/qheadless/`).
+Native single-threaded WebAssembly build of **MuseScore Studio 4.7.8**
+(`v4.7.8`) producing both the interactive browser editor (`out-web/`,
+`MUSESCORE_BUILD_CONFIGURATION=app-web` + `MuseAudio`) and the headless Node.js
+CLI/daemon (`out-cli/`, using the static MIT Qt 6 headless QPA in
+`../../shared/qheadless/`).
 
 ## Build Environment
 
@@ -22,7 +22,7 @@ Uses the shared `qt6-wasm` toolchain (`toolchains/qt6-wasm/Containerfile`):
 
 ## Patches (`patches/`)
 
-Applied idempotently by `build.sh` on top of `00acf424eb` (all `GPL-3.0-only`):
+Applied idempotently by `build.sh` on top of `v4.7.8` (all `GPL-3.0-only`):
 
 - [`01-app-web-build-fixes.patch`](patches/01-app-web-build-fixes.patch): Fixes
   4.7 `app-web` compile/link drift (`muse_create_module(appshell)` + `AUTORCC`
@@ -62,7 +62,7 @@ Applied idempotently by `build.sh` on top of `00acf424eb` (all `GPL-3.0-only`):
 ## Building
 
 From the repository root (auto-detects Podman, Docker, or native toolchain and
-fetches upstream `00acf424eb` into `./build/4.7.8`):
+fetches upstream `v4.7.8` into `./build/4.7.8`):
 
 ```bash
 ./scripts/build-version.sh 4.7.8

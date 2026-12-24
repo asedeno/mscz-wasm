@@ -63,7 +63,7 @@ if [ "${BUILD_CLI}" = "1" ]; then
         -DQT_HOST_PATH="${QT_HOST_PATH}" \
         -DMUSESCORE_BUILD_CONFIGURATION="wasm-cli" \
         -DMUSE_APP_BUILD_MODE="release" \
-        -DMUSESCORE_REVISION="00acf42" \
+        -DMUSESCORE_REVISION="v4.7.8" \
         -DQHEADLESS_DIR="${QHEADLESS_DIR}" \
         -DMUSE_COMPILE_USE_CCACHE=ON \
         -DMUSE_COMPILE_USE_UNITY=ON
@@ -95,7 +95,7 @@ if [ "${BUILD_WEB}" = "1" ]; then
     MUSE_APP_BUILD_MODE="dev" \
     MUSESCORE_BUILD_CONFIGURATION="app-web" \
     MUSESCORE_BUILD_NUMBER="1" \
-    MUSESCORE_REVISION="00acf42" \
+    MUSESCORE_REVISION="v4.7.8" \
     MUSESCORE_DOWNLOAD_SOUNDFONT="ON" \
     MUSESCORE_RUN_LRELEASE="OFF" \
     bash ./ninja_build.sh -t release -j "${JOBS}"
