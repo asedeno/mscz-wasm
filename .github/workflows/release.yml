@@ -135,7 +135,7 @@ jobs:
           ls -lh "${STAGE}"
 
       - name: Upload version artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.version }}
           path: /tmp/release-${{ matrix.version }}/*.tar.gz
