@@ -45,10 +45,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Free runner disk space
+      - name: Free runner disk space (if <35 GiB available)
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h
+          AVAIL_GB="$(df -BG --output=avail / | tail -1 | tr -dc '0-9')"
+          if [ "${AVAIL_GB}" -lt 35 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          fi
+          df -h /
 
       - name: Normalize GHCR owner
         id: ghcr
