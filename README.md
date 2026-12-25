@@ -129,3 +129,9 @@ Verify the multi-version orchestrator end-to-end across all three built engines:
 ```bash
 node orchestrator/verify_orchestrator.cjs --config /opt/mscz-wasm/engines.json
 ```
+
+---
+
+## Development Note
+
+The build pipeline, patches, QPA plugins, web wrappers, and render orchestrator in this repository were largely developed using Google Antigravity with Gemini, under human direction, review, and testing.
