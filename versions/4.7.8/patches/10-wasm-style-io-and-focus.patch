@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/web/appshell/view/appmenumodel.cpp b/src/web/appshell/view/appmenumodel.cpp
+--- a/src/web/appshell/view/appmenumodel.cpp
++++ b/src/web/appshell/view/appmenumodel.cpp
+@@ -234,6 +234,9 @@
+         makeMenuItem("reset-beammode"),
+         makeMenuItem("reset"),
+         makeMenuItem("reset-to-default-layout"),
++        makeSeparator(),
++        makeMenuItem("load-style"),
++        makeMenuItem("save-style")
+     };
+ 
+     return makeMenu(TranslatableString("appshell/menu/format", "F&ormat"), formatItems, "menu-format");
+diff --git a/src/notationscene/internal/notationactioncontroller.cpp b/src/notationscene/internal/notationactioncontroller.cpp
+--- a/src/notationscene/internal/notationactioncontroller.cpp
++++ b/src/notationscene/internal/notationactioncontroller.cpp
+@@ -20,6 +20,10 @@
+  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "notationactioncontroller.h"
++#ifdef Q_OS_WASM
++#include <emscripten.h>
++#include <QDir>
++#endif
+ 
+ #include "io/file.h"
+ 
+@@ -1850,8 +1854,10 @@
+ void NotationActionController::loadStyle()
+ {
+     TRACEFUNC;
+-    auto path = selectStyleFile(true);
+-    if (!path.empty()) {
++    auto applyStylePath = [this](const muse::io::path_t& path) {
++        if (path.empty()) {
++            return;
++        }
+         File f(path.toQString());
+         if (!f.open(IODevice::ReadOnly) || !mu::engraving::MStyle::isValid(&f)) {
+             interactive()->error(muse::trc("notation", "The style file could not be loaded."),
+@@ -1871,12 +1877,47 @@
+                 }
+             });
+         }
+-    }
++    };
++#ifdef Q_OS_WASM
++    std::vector<std::string> filter = { muse::trc("notation", "MuseScore style files") + " (*.mss)" };
++    interactive()->selectOpeningFile(muse::trc("notation", "Load style"), configuration()->userStylesPath(), filter)
++    .onResolve(this, [applyStylePath](const muse::io::path_t& path) {
++        applyStylePath(path);
++    });
++#else
++    applyStylePath(selectStyleFile(true));
++#endif
+ }
+ 
+ void NotationActionController::saveStyle()
+ {
+     TRACEFUNC;
++#ifdef Q_OS_WASM
++    QDir().mkpath(QStringLiteral("/mu/temp"));
++    const muse::io::path_t path("/mu/temp/style.mss");
++    if (!currentNotationStyle()->saveStyle(path)) {
++        interactive()->error(muse::trc("notation", "The style file could not be saved."),
++                             muse::trc("notation", "An error occurred."));
++        return;
++    }
++    File f(path.toQString());
++    if (f.open(IODevice::ReadOnly)) {
++        const muse::ByteArray bytes = f.readAll();
++        if (!bytes.empty()) {
++            EM_ASM({
++                if (typeof document === 'undefined') return;
++                const copy = new Uint8Array($1);
++                copy.set(HEAPU8.subarray($0, $0 + $1));
++                const blob = new Blob([copy], { type: 'application/xml' });
++                const a = document.createElement('a');
++                a.href = URL.createObjectURL(blob);
++                a.download = 'style.mss';
++                a.click();
++                setTimeout(() => URL.revokeObjectURL(a.href), 5000);
++            }, bytes.constData(), static_cast<int>(bytes.size()));
++        }
++    }
++#else
+     auto path = selectStyleFile(false);
+     if (!path.empty()) {
+         if (!currentNotationStyle()->saveStyle(path)) {
+@@ -1884,6 +1925,7 @@
+                                  muse::trc("notation", "An error occurred."));
+         }
+     }
++#endif
+ }
+ 
+ FilterElementsOptions NotationActionController::elementsFilterOptions(const EngravingItem* element) const
+diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
+--- a/src/web/appjs/viewer/viewer.html
++++ b/src/web/appjs/viewer/viewer.html
+@@ -125,6 +125,14 @@
+         })
+ 
+         document.addEventListener('pointerdown', window.muapi.startAudioProcessing, { once: true, capture: true });
++        document.addEventListener('pointerdown', () => {
++          window.focus();
++          const canvas = screen.querySelector('canvas');
++          if (canvas) {
++            if (canvas.tabIndex < 0) canvas.tabIndex = 0;
++            canvas.focus({ preventScroll: true });
++          }
++        }, { capture: true });
+ 
+         const initialTheme = new URLSearchParams(window.location.search).get('theme');
+         if (initialTheme === 'dark' || initialTheme === 'light') {

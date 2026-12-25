@@ -517,6 +517,24 @@
     async function restoreSavedPalettes() {
       const w = frame.contentWindow;
       if (!isMs3(currentVersion) || !w || !w.ms3 || typeof w.ms3.loadPalette !== 'function') return;
+      w.ms3.onPaletteChanged = async (filename, bytes) => {
+        try {
+          if (!filename || !bytes || !bytes.length) return;
+          await savePaletteToDb(filename, bytes);
+          await renderPaletteList();
+        } catch (err) {
+          console.warn('Failed to persist edited palette', filename, err);
+        }
+      };
+      w.ms3.onPaletteDeleted = async (filename) => {
+        try {
+          if (!filename) return;
+          await deletePaletteFromDb(filename);
+          await renderPaletteList();
+        } catch (err) {
+          console.warn('Failed to delete persisted palette', filename, err);
+        }
+      };
       const items = await listSavedPalettes();
       for (const item of items) {
         try {
@@ -640,6 +658,7 @@
         const bytes = new Uint8Array(await resp.arrayBuffer());
         await loadBytesIntoEditor(bytes, sample.name);
         setStatus(`Loaded ${sample.name}`);
+        try { frame.contentWindow?.focus(); } catch (_) {}
       } catch (err) {
         setStatus(`Load failed: ${err.message}`);
       }
@@ -654,6 +673,7 @@
         const bytes = new Uint8Array(await file.arrayBuffer());
         await loadBytesIntoEditor(bytes, file.name);
         setStatus(`Opened ${file.name}`);
+        try { frame.contentWindow?.focus(); } catch (_) {}
       } catch (err) {
         setStatus(`Open failed: ${err.message}`);
       }

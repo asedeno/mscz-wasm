@@ -1,0 +1,375 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/mscore/palette/palettewidget.h b/mscore/palette/palettewidget.h
+--- a/mscore/palette/palettewidget.h
++++ b/mscore/palette/palettewidget.h
+@@ -25,6 +25,7 @@
+ #include <QJsonArray>
+ #include <QLineEdit>
+ #include <QListWidget>
++#include <QPushButton>
+ #include <QStackedWidget>
+ #include <QStringList>
+ #include <QVector>
+@@ -50,19 +51,28 @@
+       QStackedWidget* _stack = nullptr;
+       QVector<Palette*> _palettes;
+       QVector<bool> _paletteCustomFlags;
++      QVector<QString> _paletteFilePaths;
+       QStringList _customPaletteFiles;
++      QPushButton* _newBtn = nullptr;
++      QPushButton* _exportBtn = nullptr;
++      QPushButton* _deleteBtn = nullptr;
+       bool _populated = false;
+       bool wasShown = false;
+ 
+       void populatePalettes();
+       void clearPalettePages();
+-      void addPalettePage(Palette* sp, bool isCustom = false);
++      void addPalettePage(Palette* sp, bool isCustom = false, const QString& filePath = QString());
+       void filterPalettes(const QString& text);
+       void retranslate();
+       void ensureWorkspaceConnections();
++      void updateCustomToolbarState();
++      void persistCustomPalette(int index, bool triggerDownload = false);
+ 
+    private slots:
+       void onWorkspacePalettesChanged();
++      void onNewCustomPalette();
++      void onExportCustomPalette();
++      void onDeleteCustomPalette();
+ 
+    public:
+       PaletteWidget(PaletteWorkspace* w, QWidget* parent = nullptr, Qt::WindowFlags flags = Qt::WindowFlags());
+@@ -70,6 +80,7 @@
+       void ensurePopulated();
+       void rebuildPalettes(const QString& preferredSelection = QString());
+       bool loadCustomPaletteFile(const QString& path, QString* outName = nullptr, int* outCells = nullptr);
++      bool savePaletteToBytes(const QString& nameOrTitle, QByteArray* outBytes, QString* outFilename = nullptr);
+       int paletteCount() const { return _palettes.size(); }
+       QJsonArray paletteSummaryJson() const;
+ 
+diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
+--- a/mscore/palette/palettewidget.cpp
++++ b/mscore/palette/palettewidget.cpp
+@@ -31,8 +31,38 @@
+ #include "libmscore/score.h"
+ 
+ #include <QDir>
++#include <QFile>
+ #include <QFileInfo>
++#include <QHBoxLayout>
++#include <QInputDialog>
+ #include <QJsonObject>
++#include <QPushButton>
++#include <QRegularExpression>
++#include <emscripten.h>
++
++EM_JS(void, ms3_js_notify_palette_changed, (const char* filenameUtf8, const uchar* ptr, int len), {
++      if (typeof window === 'undefined' || !window.ms3 || typeof window.ms3.onPaletteChanged !== 'function') return;
++      const copy = new Uint8Array(len);
++      if (len > 0 && ptr) copy.set(HEAPU8.subarray(ptr, ptr + len));
++      try { window.ms3.onPaletteChanged(UTF8ToString(filenameUtf8), copy); } catch (e) { console.error(e); }
++});
++
++EM_JS(void, ms3_js_notify_palette_deleted, (const char* filenameUtf8), {
++      if (typeof window === 'undefined' || !window.ms3 || typeof window.ms3.onPaletteDeleted !== 'function') return;
++      try { window.ms3.onPaletteDeleted(UTF8ToString(filenameUtf8)); } catch (e) { console.error(e); }
++});
++
++EM_JS(void, ms3_js_download_palette, (const char* filenameUtf8, const uchar* ptr, int len), {
++      if (typeof window === 'undefined' || typeof document === 'undefined' || len <= 0 || !ptr) return;
++      const copy = new Uint8Array(len);
++      copy.set(HEAPU8.subarray(ptr, ptr + len));
++      const blob = new Blob([copy], { type: 'application/octet-stream' });
++      const a = document.createElement('a');
++      a.href = URL.createObjectURL(blob);
++      a.download = UTF8ToString(filenameUtf8) || 'custom.mpal';
++      a.click();
++      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
++});
+ 
+ namespace Ms {
+ 
+@@ -84,7 +114,7 @@
+             }
+ 
+       Palette* legacy = new Palette();
+-      if (legacy->read(path) && legacy->size() > 0) {
++      if (legacy->read(path)) {
+             if (legacy->name().trimmed().isEmpty())
+                   legacy->setName(QFileInfo(path).completeBaseName());
+             return legacy;
+@@ -111,6 +141,22 @@
+       _searchBox->setClearButtonEnabled(true);
+       vbox->addWidget(_searchBox);
+ 
++      QHBoxLayout* btnBar = new QHBoxLayout();
++      btnBar->setContentsMargins(0, 0, 0, 0);
++      btnBar->setSpacing(4);
++      _newBtn = new QPushButton(QStringLiteral("+ New"), container);
++      _newBtn->setToolTip(QStringLiteral("Create a new custom editable palette (Ctrl+Shift+drag elements from score into it)"));
++      _exportBtn = new QPushButton(QStringLiteral("Export"), container);
++      _exportBtn->setToolTip(QStringLiteral("Download the selected custom palette as .mpal"));
++      _exportBtn->setEnabled(false);
++      _deleteBtn = new QPushButton(QStringLiteral("Delete"), container);
++      _deleteBtn->setToolTip(QStringLiteral("Delete the selected custom palette"));
++      _deleteBtn->setEnabled(false);
++      btnBar->addWidget(_newBtn);
++      btnBar->addWidget(_exportBtn);
++      btnBar->addWidget(_deleteBtn);
++      vbox->addLayout(btnBar);
++
+       QSplitter* splitter = new QSplitter(Qt::Vertical, container);
+       _categoryList = new QListWidget(splitter);
+       _categoryList->setUniformItemSizes(true);
+@@ -128,8 +174,12 @@
+       connect(_categoryList, &QListWidget::currentRowChanged, this, [this](int row) {
+             if (row >= 0 && row < _stack->count())
+                   _stack->setCurrentIndex(row);
++            updateCustomToolbarState();
+             });
+       connect(_searchBox, &QLineEdit::textChanged, this, &PaletteWidget::filterPalettes);
++      connect(_newBtn, &QPushButton::clicked, this, &PaletteWidget::onNewCustomPalette);
++      connect(_exportBtn, &QPushButton::clicked, this, &PaletteWidget::onExportCustomPalette);
++      connect(_deleteBtn, &QPushButton::clicked, this, &PaletteWidget::onDeleteCustomPalette);
+ 
+       ensureWorkspaceConnections();
+       retranslate();
+@@ -168,22 +218,31 @@
+             }
+       _palettes.clear();
+       _paletteCustomFlags.clear();
++      _paletteFilePaths.clear();
+       _categoryList->clear();
+       }
+ 
+-void PaletteWidget::addPalettePage(Palette* sp, bool isCustom)
++void PaletteWidget::addPalettePage(Palette* sp, bool isCustom, const QString& filePath)
+       {
+       if (!sp)
+             return;
+-      sp->setReadOnly(true);
+-      sp->setShowContextMenu(false);
++      sp->setReadOnly(!isCustom);
++      sp->setShowContextMenu(isCustom);
++      sp->setAcceptDrops(isCustom);
+       PaletteScrollArea* psa = new PaletteScrollArea(sp, _stack);
+       psa->setRestrictHeight(false);
+       const QString title = qApp->translate("Palette", sp->name().toUtf8().constData()).replace("&&", "&");
++      const int idx = _palettes.size();
+       _categoryList->addItem(title);
+       _stack->addWidget(psa);
+       _palettes.push_back(sp);
+       _paletteCustomFlags.push_back(isCustom);
++      _paletteFilePaths.push_back(filePath);
++      if (isCustom) {
++            connect(sp, &Palette::changed, this, [this, idx]() {
++                  persistCustomPalette(idx, false);
++                  });
++            }
+       }
+ 
+ void PaletteWidget::ensurePopulated()
+@@ -239,7 +298,7 @@
+ 
+       for (const QString& mpalPath : qAsConst(_customPaletteFiles)) {
+             if (Palette* customSp = readPaletteArchive(mpalPath))
+-                  addPalettePage(customSp, true);
++                  addPalettePage(customSp, true, mpalPath);
+             }
+ 
+       // 2. Populate palettes from the active Workspace's PaletteTree when available
+@@ -304,6 +363,153 @@
+             }
+       if (_searchBox && !_searchBox->text().trimmed().isEmpty())
+             filterPalettes(_searchBox->text());
++      updateCustomToolbarState();
++      }
++
++void PaletteWidget::updateCustomToolbarState()
++      {
++      const int row = _categoryList ? _categoryList->currentRow() : -1;
++      const bool isCustom = (row >= 0 && row < _paletteCustomFlags.size() && _paletteCustomFlags[row]);
++      if (_exportBtn)
++            _exportBtn->setEnabled(isCustom);
++      if (_deleteBtn)
++            _deleteBtn->setEnabled(isCustom && row < _paletteFilePaths.size() && !_paletteFilePaths[row].isEmpty());
++      }
++
++void PaletteWidget::persistCustomPalette(int index, bool triggerDownload)
++      {
++      if (index < 0 || index >= _palettes.size())
++            return;
++      Palette* sp = _palettes[index];
++      if (!sp)
++            return;
++      QString path = (index < _paletteFilePaths.size()) ? _paletteFilePaths[index] : QString();
++      if (path.isEmpty()) {
++            const QString palDir = dataPath + QStringLiteral("/palettes");
++            QDir().mkpath(palDir);
++            QString safe = sp->name().trimmed();
++            safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("_"));
++            if (safe.isEmpty())
++                  safe = QStringLiteral("Custom");
++            path = palDir + QStringLiteral("/") + safe + QStringLiteral(".mpal");
++            if (index < _paletteFilePaths.size())
++                  _paletteFilePaths[index] = path;
++            }
++      sp->write(path);
++      QFile f(path);
++      if (!f.open(QIODevice::ReadOnly))
++            return;
++      const QByteArray bytes = f.readAll();
++      f.close();
++      if (bytes.isEmpty())
++            return;
++      const QByteArray fnUtf8 = QFileInfo(path).fileName().toUtf8();
++      ms3_js_notify_palette_changed(fnUtf8.constData(), reinterpret_cast<const uchar*>(bytes.constData()), bytes.size());
++      if (triggerDownload)
++            ms3_js_download_palette(fnUtf8.constData(), reinterpret_cast<const uchar*>(bytes.constData()), bytes.size());
++      }
++
++void PaletteWidget::onNewCustomPalette()
++      {
++      if (!gscore)
++            return;
++      bool ok = false;
++      const QString name = QInputDialog::getText(
++            this,
++            QStringLiteral("New Custom Palette"),
++            QStringLiteral("Palette name:"),
++            QLineEdit::Normal,
++            QStringLiteral("Custom Palette"),
++            &ok).trimmed();
++      if (!ok || name.isEmpty())
++            return;
++
++      const QString palDir = dataPath + QStringLiteral("/palettes");
++      QDir().mkpath(palDir);
++      QString safe = name;
++      safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("_"));
++      if (safe.isEmpty())
++            safe = QStringLiteral("Custom");
++      const QString fullPath = palDir + QStringLiteral("/") + safe + QStringLiteral(".mpal");
++
++      Palette* sp = new Palette();
++      sp->setName(name);
++      sp->setGrid(42, 42);
++      sp->setDrawGrid(true);
++      sp->setMoreElements(false);
++      sp->write(fullPath);
++      delete sp;
++
++      _customPaletteFiles.removeAll(fullPath);
++      _customPaletteFiles.prepend(fullPath);
++      rebuildPalettes(name);
++      if (!_palettes.isEmpty())
++            persistCustomPalette(0, false);
++      }
++
++void PaletteWidget::onExportCustomPalette()
++      {
++      const int row = _categoryList ? _categoryList->currentRow() : -1;
++      if (row >= 0 && row < _paletteCustomFlags.size() && _paletteCustomFlags[row])
++            persistCustomPalette(row, true);
++      }
++
++void PaletteWidget::onDeleteCustomPalette()
++      {
++      const int row = _categoryList ? _categoryList->currentRow() : -1;
++      if (row < 0 || row >= _paletteFilePaths.size())
++            return;
++      const QString path = _paletteFilePaths[row];
++      if (path.isEmpty())
++            return;
++      const QByteArray fnUtf8 = QFileInfo(path).fileName().toUtf8();
++      QFile::remove(path);
++      _customPaletteFiles.removeAll(path);
++      ms3_js_notify_palette_deleted(fnUtf8.constData());
++      rebuildPalettes();
++      }
++
++bool PaletteWidget::savePaletteToBytes(const QString& nameOrTitle, QByteArray* outBytes, QString* outFilename)
++      {
++      if (!outBytes)
++            return false;
++      ensurePopulated();
++      int targetIdx = -1;
++      const QString needle = nameOrTitle.trimmed();
++      if (needle.isEmpty()) {
++            targetIdx = _categoryList ? _categoryList->currentRow() : -1;
++            }
++      else {
++            for (int i = 0; i < _palettes.size(); ++i) {
++                  const QString title = (_categoryList && _categoryList->item(i)) ? _categoryList->item(i)->text() : QString();
++                  if (_palettes[i]->name().compare(needle, Qt::CaseInsensitive) == 0
++                      || title.compare(needle, Qt::CaseInsensitive) == 0) {
++                        targetIdx = i;
++                        break;
++                        }
++                  }
++            }
++      if (targetIdx < 0 || targetIdx >= _palettes.size() || !_palettes[targetIdx])
++            return false;
++
++      Palette* sp = _palettes[targetIdx];
++      QString safe = sp->name().trimmed();
++      safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("_"));
++      if (safe.isEmpty())
++            safe = QStringLiteral("palette");
++      const QString fileName = safe + QStringLiteral(".mpal");
++      const QString tmpPath = QStringLiteral("/tmp/export_") + fileName;
++      QDir().mkpath(QStringLiteral("/tmp"));
++      sp->write(tmpPath);
++      QFile f(tmpPath);
++      if (!f.open(QIODevice::ReadOnly))
++            return false;
++      *outBytes = f.readAll();
++      f.close();
++      QFile::remove(tmpPath);
++      if (outFilename)
++            *outFilename = fileName;
++      return !outBytes->isEmpty();
+       }
+ 
+ bool PaletteWidget::loadCustomPaletteFile(const QString& path, QString* outName, int* outCells)
+diff --git a/mscore/wasm_bridge.cpp b/mscore/wasm_bridge.cpp
+--- a/mscore/wasm_bridge.cpp
++++ b/mscore/wasm_bridge.cpp
+@@ -59,6 +59,7 @@
+       OpGetPalettes = 13,
+       OpLoadWorkspace = 14,
+       OpSwitchWorkspace = 15,
++      OpSavePalette = 16,
+       OpSetTheme = 16
+       };
+ 
+@@ -163,6 +164,9 @@
+             switchWorkspace(workspaceName) {
+                   return enqueueOp(15, String(workspaceName || ""), 0, null);
+             },
++            savePalette(name) {
++                  return enqueueOp(16, String(name || ""), 0, null);
++            },
+             setTheme(theme) {
+                   const t = String(theme || "").toLowerCase() === "dark" ? "dark" : "light";
+                   return enqueueOp(16, t, t === "dark" ? 1 : 0, null);
+@@ -745,6 +749,18 @@
+                   const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
+                   ms3_js_resolve_json(id, json.constData());
+                   }
++            else if (op == OpSavePalette) {
++                  PaletteWidget* pw = mscore->getPaletteWidget();
++                  QByteArray palBytes;
++                  QString fileName;
++                  if (pw && pw->savePaletteToBytes(strArg, &palBytes, &fileName) && !palBytes.isEmpty()) {
++                        const QByteArray fnUtf8 = fileName.toUtf8();
++                        ms3_js_resolve_bytes(id, reinterpret_cast<const uchar*>(palBytes.constData()), palBytes.size(), fnUtf8.constData());
++                        }
++                  else {
++                        ms3_js_resolve_bytes(id, nullptr, 0, "");
++                        }
++                  }
+             else if (op == OpGetPalettes) {
+                   QJsonObject res;
+                   PaletteWidget* pw = mscore->getPaletteWidget();
