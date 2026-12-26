@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/framework/ui/view/interactiveprovider.cpp b/src/framework/ui/view/interactiveprovider.cpp
+--- a/src/framework/ui/view/interactiveprovider.cpp
++++ b/src/framework/ui/view/interactiveprovider.cpp
+@@ -245,7 +245,7 @@
+         break;
+     case ContainerType::Undefined: {
+         //! NOTE Not found default, try extension
+-        extensions::Manifest ext = extensionsProvider()->manifest(q.uri());
++        extensions::Manifest ext = extensionsProvider() ? extensionsProvider()->manifest(q.uri()) : extensions::Manifest();
+         if (ext.isValid()) {
+             openedRet = openExtensionDialog(q);
+         } else {
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -744,10 +744,12 @@
+                 dispatcher()->dispatch("quit", ActionData::make_arg1<bool>(false));
+             });
+         } else {
++#ifndef Q_OS_WASM
+             Ret ret = openPageIfNeed(HOME_PAGE_URI);
+             if (!ret) {
+                 LOGE() << ret.toString();
+             }
++#endif
+         }
+     }
+ 
