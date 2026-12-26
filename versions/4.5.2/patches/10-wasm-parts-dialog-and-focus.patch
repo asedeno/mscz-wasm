@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/framework/uicomponents/view/popupwindow/popupwindow_qquickview.cpp b/src/framework/uicomponents/view/popupwindow/popupwindow_qquickview.cpp
+--- a/src/framework/uicomponents/view/popupwindow/popupwindow_qquickview.cpp
++++ b/src/framework/uicomponents/view/popupwindow/popupwindow_qquickview.cpp
+@@ -40,7 +40,9 @@
+ 
+ void PopupWindow_QQuickView::init(QQmlEngine* engine, bool isDialogMode, bool isFrameless)
+ {
++#ifndef Q_OS_WASM
+     QQuickWindow::setDefaultAlphaBuffer(!isDialogMode);
++#endif
+ 
+     //! NOTE: do not set the window when constructing the view
+     //! This causes different bugs on different OS (e.g., no transparency for popups on windows)
+@@ -85,7 +87,7 @@
+     // popup
+     else {
+         Qt::WindowFlags flags(
+-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
++#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || defined(Q_OS_WASM)
+             Qt::Tool
+ #else
+             Qt::Popup // Popups can't be Qt::Tool on Linux Wayland, or they can't be relatvely positioned.
+diff --git a/src/framework/uicomponents/view/internal/popupviewclosecontroller.h b/src/framework/uicomponents/view/internal/popupviewclosecontroller.h
+--- a/src/framework/uicomponents/view/internal/popupviewclosecontroller.h
++++ b/src/framework/uicomponents/view/internal/popupviewclosecontroller.h
+@@ -70,6 +70,7 @@
+     bool eventFilter(QObject* watched, QEvent* event) override;
+ 
+     void doFocusOut();
++    void doFocusOut(const QPoint& mousePos);
+     virtual void doUpdateEventFilters();
+ 
+     bool isMouseWithinBoundaries(const QPoint& mousePos) const;
+diff --git a/src/framework/uicomponents/view/internal/popupviewclosecontroller.cpp b/src/framework/uicomponents/view/internal/popupviewclosecontroller.cpp
+--- a/src/framework/uicomponents/view/internal/popupviewclosecontroller.cpp
++++ b/src/framework/uicomponents/view/internal/popupviewclosecontroller.cpp
+@@ -23,6 +23,7 @@
+ #include "popupviewclosecontroller.h"
+ 
+ #include <QApplication>
++#include <QMouseEvent>
+ #include <QWindow>
+ 
+ using namespace muse::uicomponents;
+@@ -115,7 +116,7 @@
+ 
+     if (!m_popupHasFocus) {
+         if (QEvent::MouseButtonPress == event->type()) {
+-            doFocusOut();
++            doFocusOut(static_cast<QMouseEvent*>(event)->globalPosition().toPoint());
+         }
+     } else {
+         if (QEvent::FocusOut == event->type() && watched == popupWindow()) {
+@@ -139,8 +140,13 @@
+ 
+ void PopupViewCloseController::doFocusOut()
+ {
++    doFocusOut(QCursor::pos());
++}
++
++void PopupViewCloseController::doFocusOut(const QPoint& mousePos)
++{
+     if (m_isCloseOnPressOutsideParent) {
+-        if (!isMouseWithinBoundaries(QCursor::pos())) {
++        if (!isMouseWithinBoundaries(mousePos)) {
+             notifyAboutClose();
+         }
+     }
+@@ -173,6 +179,21 @@
+         contains = parentRect.contains(localPos);
+     }
+ 
++    if (!contains) {
++        for (QWindow* child : QGuiApplication::allWindows()) {
++            if (!child->isVisible()) {
++                continue;
++            }
++            if (!window->isAncestorOf(child, QWindow::IncludeTransients)) {
++                continue;
++            }
++            if (child->geometry().contains(mousePos)) {
++                contains = true;
++                break;
++            }
++        }
++    }
++
+     return contains;
+ }
+ 
+diff --git a/src/framework/uicomponents/view/dialogview.cpp b/src/framework/uicomponents/view/dialogview.cpp
+--- a/src/framework/uicomponents/view/dialogview.cpp
++++ b/src/framework/uicomponents/view/dialogview.cpp
+@@ -139,9 +139,11 @@
+ void DialogView::exec()
+ {
+     open();
++#ifndef Q_OS_WASM
+     m_loop.exec();
+ 
+     activateNavigationParentControl();
++#endif
+ }
+ 
+ void DialogView::show()
+diff --git a/src/notation/internal/notationactioncontroller.cpp b/src/notation/internal/notationactioncontroller.cpp
+--- a/src/notation/internal/notationactioncontroller.cpp
++++ b/src/notation/internal/notationactioncontroller.cpp
+@@ -1820,7 +1820,11 @@
+ 
+ void NotationActionController::openPartsDialog()
+ {
++#ifdef Q_OS_WASM
++    interactive()->open("musescore://notation/parts?sync=false");
++#else
+     interactive()->open("musescore://notation/parts");
++#endif
+ }
+ 
+ muse::io::path_t NotationActionController::selectStyleFile(bool forLoad)
+diff --git a/src/appshell_web/view/appmenumodel.cpp b/src/appshell_web/view/appmenumodel.cpp
+--- a/src/appshell_web/view/appmenumodel.cpp
++++ b/src/appshell_web/view/appmenumodel.cpp
+@@ -117,7 +117,9 @@
+         makeMenuItem("file-new"),
+         makeMenuItem("file-open"),
+         makeSeparator(),
+-        makeMenuItem("file-save")
++        makeMenuItem("file-save"),
++        makeSeparator(),
++        makeMenuItem("parts")
+     };
+ 
+     return makeMenu(TranslatableString("appshell/menu/file", "&File"), fileItems, "menu-file");
+diff --git a/src/webbridge/viewer/viewer.html b/src/webbridge/viewer/viewer.html
+--- a/src/webbridge/viewer/viewer.html
++++ b/src/webbridge/viewer/viewer.html
+@@ -137,6 +137,14 @@
+           updateTestbar();
+         };
+         document.addEventListener('pointerdown', unlockAudio, { capture: true });
++        document.addEventListener('pointerdown', () => {
++          window.focus();
++          const canvas = screen.querySelector('canvas');
++          if (canvas) {
++            if (canvas.tabIndex < 0) canvas.tabIndex = 0;
++            canvas.focus({ preventScroll: true });
++          }
++        }, { capture: true });
+         document.addEventListener('keydown', unlockAudio, { capture: true });
+ 
+         // Install prefetched SoundFont into MEMFS before opening initial score

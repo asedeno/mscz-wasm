@@ -74,30 +74,3 @@ index 8fa538c44d..8960dce6c8 100644
              }
            },
          });
-diff --git a/src/webbridge/webapi.cpp b/src/webbridge/webapi.cpp
-index 708c9a7482..552558a2ab 100644
---- a/src/webbridge/webapi.cpp
-+++ b/src/webbridge/webapi.cpp
-@@ -14,6 +14,8 @@
- #ifdef MUSE_MODULE_AUDIO
- #include "audio/internal/platform/web/webaudiodriver.h"
- #endif
-+#include "notation/imasternotation.h"
-+#include "notation/iexcerptnotation.h"
- #include "log.h"
- 
- using namespace muse;
-@@ -82,6 +84,13 @@ void WebApi::init()
-             m_currentProject->saveComplited().onReceive(this, [this](const muse::io::path_t& path, project::SaveMode mode) {
-                 onProjectSaved(path, mode);
-             });
-+            if (auto master = m_currentProject->masterNotation()) {
-+                for (const auto& excerpt : master->excerpts()) {
-+                    if (excerpt && excerpt->notation() && !excerpt->notation()->isOpen()) {
-+                        master->setExcerptIsOpen(excerpt->notation(), true);
-+                    }
-+                }
-+            }
-         }
-     };
- 
