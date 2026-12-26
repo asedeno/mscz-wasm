@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/appfactory.cpp b/src/app/appfactory.cpp
+--- a/src/app/appfactory.cpp
++++ b/src/app/appfactory.cpp
+@@ -140,7 +140,11 @@
+ #endif
+ 
+ // Modules
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "web/appshell/appshellmodule.h"
++#else
+ #include "appshell/appshellmodule.h"
++#endif
+ 
+ #ifdef MUSE_MODULE_AUTOBOT
+ #include "autobot/autobotmodule.h"
+diff --git a/src/app/internal/guiapp.h b/src/app/internal/guiapp.h
+--- a/src/app/internal/guiapp.h
++++ b/src/app/internal/guiapp.h
+@@ -12,8 +12,13 @@
+ 
+ #include "modularity/ioc.h"
+ #include "multiwindows/imultiwindowsprovider.h"
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "web/appshell/iappshellconfiguration.h"
++#include "web/appshell/internal/istartupscenario.h"
++#else
+ #include "appshell/iappshellconfiguration.h"
+ #include "appshell/internal/istartupscenario.h"
++#endif
+ #include "importexport/guitarpro/iguitarproconfiguration.h"
+ 
+ class QQuickWindow;
