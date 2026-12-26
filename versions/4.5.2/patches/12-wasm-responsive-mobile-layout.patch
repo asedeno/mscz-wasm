@@ -43,7 +43,7 @@ diff --git a/src/appshell_web/qml/Main.qml b/src/appshell_web/qml/Main.qml
 diff --git a/src/appshell_web/qml/NotationFrame.qml b/src/appshell_web/qml/NotationFrame.qml
 --- a/src/appshell_web/qml/NotationFrame.qml
 +++ b/src/appshell_web/qml/NotationFrame.qml
-@@ -32,25 +32,86 @@
+@@ -32,25 +32,92 @@
  import MuseScore.Inspector 1.0
  
  Item {
@@ -115,6 +115,7 @@ diff --git a/src/appshell_web/qml/NotationFrame.qml b/src/appshell_web/qml/Notat
 +        MouseArea {
 +            anchors.fill: parent
 +            onClicked: root.sidebarOpen = false
++            onWheel: function(wheel) { wheel.accepted = true }
 +        }
 +    }
 +
@@ -130,10 +131,15 @@ diff --git a/src/appshell_web/qml/NotationFrame.qml b/src/appshell_web/qml/Notat
 +        color: ui.theme.backgroundPrimaryColor
 +        border.width: root.isCompact ? 1 : 0
 +        border.color: ui.theme.strokeColor
++
++        MouseArea {
++            anchors.fill: parent
++            onWheel: function(wheel) { wheel.accepted = true }
++        }
  
          StyledTabBar {
              id: bar
-@@ -91,18 +152,4 @@
+@@ -91,18 +158,4 @@
          }
      }
  

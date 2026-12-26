@@ -92,7 +92,17 @@ diff --git a/src/framework/uicomponents/view/internal/popupviewclosecontroller.c
 diff --git a/src/framework/uicomponents/view/dialogview.cpp b/src/framework/uicomponents/view/dialogview.cpp
 --- a/src/framework/uicomponents/view/dialogview.cpp
 +++ b/src/framework/uicomponents/view/dialogview.cpp
-@@ -139,9 +139,11 @@
+@@ -59,6 +59,9 @@
+     if (m_loop.isRunning()) {
+         m_loop.exit();
+     }
++#ifdef Q_OS_WASM
++    activateNavigationParentControl();
++#endif
+ }
+ 
+ QScreen* DialogView::resolveScreen() const
+@@ -139,9 +142,11 @@
  void DialogView::exec()
  {
      open();
@@ -136,13 +146,14 @@ diff --git a/src/appshell_web/view/appmenumodel.cpp b/src/appshell_web/view/appm
 diff --git a/src/webbridge/viewer/viewer.html b/src/webbridge/viewer/viewer.html
 --- a/src/webbridge/viewer/viewer.html
 +++ b/src/webbridge/viewer/viewer.html
-@@ -137,6 +137,14 @@
+@@ -137,6 +137,15 @@
            updateTestbar();
          };
          document.addEventListener('pointerdown', unlockAudio, { capture: true });
-+        document.addEventListener('pointerdown', () => {
++        document.addEventListener('pointerdown', (e) => {
++          if (!screen.contains(e.target)) return;
 +          window.focus();
-+          const canvas = screen.querySelector('canvas');
++          const canvas = (e.target && e.target.closest && e.target.closest('canvas')) || screen.querySelector('canvas');
 +          if (canvas) {
 +            if (canvas.tabIndex < 0) canvas.tabIndex = 0;
 +            canvas.focus({ preventScroll: true });

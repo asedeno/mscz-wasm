@@ -15,13 +15,14 @@ diff --git a/src/web/appshell/view/appmenumodel.cpp b/src/web/appshell/view/appm
 diff --git a/src/notationscene/internal/notationactioncontroller.cpp b/src/notationscene/internal/notationactioncontroller.cpp
 --- a/src/notationscene/internal/notationactioncontroller.cpp
 +++ b/src/notationscene/internal/notationactioncontroller.cpp
-@@ -20,6 +20,10 @@
+@@ -20,6 +20,11 @@
   * along with this program.  If not, see <https://www.gnu.org/licenses/>.
   */
  #include "notationactioncontroller.h"
 +#ifdef Q_OS_WASM
 +#include <emscripten.h>
 +#include <QDir>
++#include <QFile>
 +#endif
  
  #include "io/file.h"
@@ -39,7 +40,7 @@ diff --git a/src/notationscene/internal/notationactioncontroller.cpp b/src/notat
          File f(path.toQString());
          if (!f.open(IODevice::ReadOnly) || !mu::engraving::MStyle::isValid(&f)) {
              interactive()->error(muse::trc("notation", "The style file could not be loaded."),
-@@ -1871,12 +1877,47 @@
+@@ -1871,12 +1878,53 @@
                  }
              });
          }
@@ -60,6 +61,9 @@ diff --git a/src/notationscene/internal/notationactioncontroller.cpp b/src/notat
  {
      TRACEFUNC;
 +#ifdef Q_OS_WASM
++    if (!currentNotationStyle()) {
++        return;
++    }
 +    QDir().mkpath(QStringLiteral("/mu/temp"));
 +    const muse::io::path_t path("/mu/temp/style.mss");
 +    if (!currentNotationStyle()->saveStyle(path)) {
@@ -68,27 +72,30 @@ diff --git a/src/notationscene/internal/notationactioncontroller.cpp b/src/notat
 +        return;
 +    }
 +    File f(path.toQString());
-+    if (f.open(IODevice::ReadOnly)) {
-+        const muse::ByteArray bytes = f.readAll();
-+        if (!bytes.empty()) {
-+            EM_ASM({
-+                if (typeof document === 'undefined') return;
-+                const copy = new Uint8Array($1);
-+                copy.set(HEAPU8.subarray($0, $0 + $1));
-+                const blob = new Blob([copy], { type: 'application/xml' });
-+                const a = document.createElement('a');
-+                a.href = URL.createObjectURL(blob);
-+                a.download = 'style.mss';
-+                a.click();
-+                setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-+            }, bytes.constData(), static_cast<int>(bytes.size()));
-+        }
++    const muse::ByteArray bytes = f.open(IODevice::ReadOnly) ? f.readAll() : muse::ByteArray();
++    f.close();
++    QFile::remove(path.toQString());
++    if (bytes.empty()) {
++        interactive()->error(muse::trc("notation", "The style file could not be saved."),
++                             muse::trc("notation", "An error occurred."));
++        return;
 +    }
++    EM_ASM({
++        if (typeof document === 'undefined') return;
++        const copy = new Uint8Array($1);
++        copy.set(HEAPU8.subarray($0, $0 + $1));
++        const blob = new Blob([copy], { type: 'application/xml' });
++        const a = document.createElement('a');
++        a.href = URL.createObjectURL(blob);
++        a.download = 'style.mss';
++        a.click();
++        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
++    }, bytes.constData(), static_cast<int>(bytes.size()));
 +#else
      auto path = selectStyleFile(false);
      if (!path.empty()) {
          if (!currentNotationStyle()->saveStyle(path)) {
-@@ -1884,6 +1925,7 @@
+@@ -1884,6 +1932,7 @@
                                   muse::trc("notation", "An error occurred."));
          }
      }
@@ -99,13 +106,14 @@ diff --git a/src/notationscene/internal/notationactioncontroller.cpp b/src/notat
 diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
 --- a/src/web/appjs/viewer/viewer.html
 +++ b/src/web/appjs/viewer/viewer.html
-@@ -125,6 +125,14 @@
+@@ -125,6 +125,15 @@
          })
  
          document.addEventListener('pointerdown', window.muapi.startAudioProcessing, { once: true, capture: true });
-+        document.addEventListener('pointerdown', () => {
++        document.addEventListener('pointerdown', (e) => {
++          if (!screen.contains(e.target)) return;
 +          window.focus();
-+          const canvas = screen.querySelector('canvas');
++          const canvas = (e.target && e.target.closest && e.target.closest('canvas')) || screen.querySelector('canvas');
 +          if (canvas) {
 +            if (canvas.tabIndex < 0) canvas.tabIndex = 0;
 +            canvas.focus({ preventScroll: true });
