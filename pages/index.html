@@ -601,7 +601,8 @@
           const bytes = new Uint8Array(await file.arrayBuffer());
           const res = await w.ms3.loadPalette(bytes, file.name);
           if (!res || !res.ok) throw new Error((res && res.error) || 'loadPalette failed');
-          await savePaletteToDb(file.name, bytes);
+          const storedName = (res.path && res.path.split('/').pop()) || (file.name.toLowerCase().endsWith('.mpal') ? file.name : `${file.name}.mpal`);
+          await savePaletteToDb(storedName, bytes);
           loaded += 1;
         } catch (err) {
           setStatus(`Palette failed (${file.name}): ${err.message}`);

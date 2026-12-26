@@ -415,6 +415,19 @@ function sendKey(key, code, mods = 0) {
   assert.strictEqual(badWs.ok, false, 'Corrupt .workspace should be rejected cleanly');
   console.log(`5. Runtime loadWorkspace(Reviewer_Workspace -> ${wsRes.palettes.length} palettes) & switchWorkspace(Basic -> ${basicRes.palettes.length} palettes) verified`);
 
+  // 6. Verify savePalette() and setTheme() do not collide and both return valid results
+  const savedPal = await global.window.ms3.savePalette('Lead Sheet Pack');
+  assert.strictEqual(savedPal.ok, true, `savePalette failed: ${JSON.stringify(savedPal)}`);
+  assert(savedPal.size > 0 && savedPal.filename.endsWith('.mpal'), `Unexpected savePalette output: ${savedPal.filename} (${savedPal.size} bytes)`);
+
+  const darkRes = await global.window.ms3.setTheme('dark');
+  assert.strictEqual(darkRes.ok, true, `setTheme('dark') failed: ${JSON.stringify(darkRes)}`);
+  assert.strictEqual(darkRes.theme, 'dark');
+  const lightRes = await global.window.ms3.setTheme('light');
+  assert.strictEqual(lightRes.ok, true, `setTheme('light') failed: ${JSON.stringify(lightRes)}`);
+  assert.strictEqual(lightRes.theme, 'light');
+  console.log(`6. Runtime savePalette(${savedPal.filename}, ${savedPal.size} bytes) & setTheme(dark/light) verified`);
+
   console.log('ALL CUSTOMIZATION VERIFICATIONS PASSED!');
   process.exit(0);
 })().catch((err) => {

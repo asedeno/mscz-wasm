@@ -179,7 +179,7 @@ diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
              }
  
        // 2. Populate palettes from the active Workspace's PaletteTree when available
-@@ -304,6 +363,153 @@
+@@ -304,6 +363,162 @@
              }
        if (_searchBox && !_searchBox->text().trimmed().isEmpty())
              filterPalettes(_searchBox->text());
@@ -250,7 +250,11 @@ diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
 +      safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("_"));
 +      if (safe.isEmpty())
 +            safe = QStringLiteral("Custom");
-+      const QString fullPath = palDir + QStringLiteral("/") + safe + QStringLiteral(".mpal");
++      QString fullPath = palDir + QStringLiteral("/") + safe + QStringLiteral(".mpal");
++      int suffix = 2;
++      while (QFileInfo::exists(fullPath)) {
++            fullPath = palDir + QStringLiteral("/") + safe + QStringLiteral("_") + QString::number(suffix++) + QStringLiteral(".mpal");
++            }
 +
 +      Palette* sp = new Palette();
 +      sp->setName(name);
@@ -263,8 +267,13 @@ diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
 +      _customPaletteFiles.removeAll(fullPath);
 +      _customPaletteFiles.prepend(fullPath);
 +      rebuildPalettes(name);
-+      if (!_palettes.isEmpty())
-+            persistCustomPalette(0, false);
++      const QString absPath = QFileInfo(fullPath).absoluteFilePath();
++      for (int i = 0; i < _paletteFilePaths.size(); ++i) {
++            if (!_paletteFilePaths[i].isEmpty() && QFileInfo(_paletteFilePaths[i]).absoluteFilePath() == absPath) {
++                  persistCustomPalette(i, false);
++                  break;
++                  }
++            }
 +      }
 +
 +void PaletteWidget::onExportCustomPalette()
@@ -340,8 +349,9 @@ diff --git a/mscore/wasm_bridge.cpp b/mscore/wasm_bridge.cpp
        OpGetPalettes = 13,
        OpLoadWorkspace = 14,
        OpSwitchWorkspace = 15,
-+      OpSavePalette = 16,
-       OpSetTheme = 16
+-      OpSetTheme = 16
++      OpSetTheme = 16,
++      OpSavePalette = 17
        };
  
 @@ -163,6 +164,9 @@
@@ -349,7 +359,7 @@ diff --git a/mscore/wasm_bridge.cpp b/mscore/wasm_bridge.cpp
                    return enqueueOp(15, String(workspaceName || ""), 0, null);
              },
 +            savePalette(name) {
-+                  return enqueueOp(16, String(name || ""), 0, null);
++                  return enqueueOp(17, String(name || ""), 0, null);
 +            },
              setTheme(theme) {
                    const t = String(theme || "").toLowerCase() === "dark" ? "dark" : "light";

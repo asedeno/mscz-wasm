@@ -262,6 +262,9 @@
     canvas.addEventListener('touchend', (e) => {
       if (e.touches.length < 2) pinchDist = null;
     }, { passive: true });
+    canvas.addEventListener('touchcancel', () => {
+      pinchDist = null;
+    }, { passive: true });
 
     const urlParams = new URLSearchParams(window.location.search);
     const hostConfig = (typeof window.MS3_CONFIG === 'object' && window.MS3_CONFIG) ? window.MS3_CONFIG : {};

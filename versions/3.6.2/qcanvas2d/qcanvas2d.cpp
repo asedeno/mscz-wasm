@@ -235,28 +235,49 @@ EM_JS(void, qcanvas2d_js_init, (), {
         e.preventDefault();
     }, { passive: false });
 
+    let singleTouchActive = false;
+    let multiTouchActive = false;
+    let lastTouchPos = { x: 0, y: 0 };
+
     canvas.addEventListener('touchstart', (e) => {
-        if (e.touches.length === 1) {
+        if (e.touches.length >= 2) {
+            if (singleTouchActive) {
+                pushEv({ t: 4, x: lastTouchPos.x, y: lastTouchPos.y, btn: 1, btns: 0, mods: 0 });
+                singleTouchActive = false;
+            }
+            multiTouchActive = true;
+            e.preventDefault();
+            return;
+        }
+        if (e.touches.length === 1 && !multiTouchActive) {
             canvas.focus();
             const p = posFromMouse(e.touches[0]);
+            lastTouchPos = p;
+            singleTouchActive = true;
             pushEv({ t: 2, x: p.x, y: p.y, btn: 1, btns: 1, mods: 0 });
             e.preventDefault();
         }
     }, { passive: false });
 
     canvas.addEventListener('touchmove', (e) => {
-        if (e.touches.length === 1) {
-            const p = posFromMouse(e.touches[0]);
-            pushEv({ t: 3, x: p.x, y: p.y, btn: 0, btns: 1, mods: 0 });
-            e.preventDefault();
-        }
+        if (multiTouchActive || e.touches.length !== 1 || !singleTouchActive) return;
+        const p = posFromMouse(e.touches[0]);
+        lastTouchPos = p;
+        pushEv({ t: 3, x: p.x, y: p.y, btn: 0, btns: 1, mods: 0 });
+        e.preventDefault();
     }, { passive: false });
 
     function handleTouchRelease(e) {
-        const touch = (e.changedTouches && e.changedTouches[0]) || null;
-        const p = touch ? posFromMouse(touch) : { x: 0, y: 0 };
-        pushEv({ t: 4, x: p.x, y: p.y, btn: 1, btns: 0, mods: 0 });
-        e.preventDefault();
+        if (singleTouchActive) {
+            const touch = (e.changedTouches && e.changedTouches[0]) || null;
+            const p = touch ? posFromMouse(touch) : lastTouchPos;
+            pushEv({ t: 4, x: p.x, y: p.y, btn: 1, btns: 0, mods: 0 });
+            singleTouchActive = false;
+            e.preventDefault();
+        }
+        if (!e.touches || e.touches.length === 0) {
+            multiTouchActive = false;
+        }
     }
     canvas.addEventListener('touchend', handleTouchRelease, { passive: false });
     canvas.addEventListener('touchcancel', handleTouchRelease, { passive: false });
@@ -626,6 +647,8 @@ static qreal sanitizeDpr(qreal dpr)
 {
     if (!(dpr > 0.0))
         return 1.0;
+    if (dpr >= 3.0)
+        return 3.0;
     return qBound<qreal>(1.0, qreal(qCeil(dpr - 1e-3)), 3.0);
 }
 
