@@ -23,7 +23,7 @@ jobs:
     outputs:
       versions: ${{ steps.set.outputs.versions }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: set
@@ -63,7 +63,7 @@ jobs:
         version: ${{ fromJson(needs.resolve-matrix.outputs.versions) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Free runner disk space (if <35 GiB available)
         run: |
@@ -97,7 +97,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Restore ccache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: build/${{ matrix.version }}/ccache
           key: ccache-${{ matrix.version }}-${{ hashFiles(format('versions/{0}/patches/**', matrix.version)) }}
@@ -155,7 +155,7 @@ jobs:
           ls -lh "${STAGE}"
 
       - name: Upload version artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.version }}
           path: /tmp/release-${{ matrix.version }}/*.tar.gz
@@ -166,12 +166,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download all version artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           path: /tmp/release-artifacts
           merge-multiple: true
