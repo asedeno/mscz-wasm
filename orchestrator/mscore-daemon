@@ -720,6 +720,7 @@ function parseCliArgs(argv) {
     idleTimeoutS: 60,
     maxQueue: 64,
     jobTimeoutMs: 120000,
+    workerBootTimeoutMs: 30000,
     maxBodyMb: 64,
     maxJobsPerWorker: 250,
     maxHeapMb: 320,
@@ -749,6 +750,7 @@ function parseCliArgs(argv) {
           '  --idle-timeout-s <sec>      Terminate idle workers after sec (default: 60, 0=never)',
           '  --max-queue <N>             Maximum queued requests before returning HTTP 503 (default: 64)',
           '  --job-timeout-ms <ms>       Per-job end-to-end deadline in milliseconds (default: 120000)',
+          '  --worker-boot-timeout-ms <ms> Worker cold-boot deadline in milliseconds (default: 30000)',
           '  --max-body-mb <MB>          Maximum .mscz request body size in MiB (default: 64)',
           '  --max-jobs-per-worker <N>   Recycle worker after N renders (default: 250)',
           '  --max-heap-mb <MB>          Recycle worker if Wasm heap exceeds MB (default: 320)',
@@ -800,6 +802,8 @@ function parseCliArgs(argv) {
       cfg.maxQueue = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 1);
     } else if (a === '--job-timeout-ms') {
       cfg.jobTimeoutMs = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 100);
+    } else if (a === '--worker-boot-timeout-ms') {
+      cfg.workerBootTimeoutMs = parseNonNegativeInt(requireArgValue(argv, i++, a), a, 1000);
     } else if (a === '--max-body-mb') {
       cfg.maxBodyMb = parsePositiveNumber(requireArgValue(argv, i++, a), a, 0.1);
     } else if (a === '--max-jobs-per-worker') {
@@ -1101,10 +1105,25 @@ async function startOrchestrator() {
       slots.add(slot);
 
       let readySettled = false;
+      const bootTimer = setTimeout(() => {
+        if (readySettled || slot.recycled) return;
+        readySettled = true;
+        slot.recycled = true;
+        slots.delete(slot);
+        terminateChildProcess(child);
+        reject(new Error(`Worker (${engineId}) boot timed out after ${cfg.workerBootTimeoutMs} ms`));
+        pumpQueue();
+      }, cfg.workerBootTimeoutMs);
+      if (bootTimer.unref) bootTimer.unref();
+
+      function clearBootTimer() {
+        clearTimeout(bootTimer);
+      }
 
       attachFrameReader(rxPipe, (msg, payloadBuf) => {
         if (!msg || slot.recycled) return;
         if (msg.type === 'ready') {
+          clearBootTimer();
           slot.state = 'idle';
           slot.idleSince = Date.now();
           slot.bootMs = msg.bootMs || 0;
@@ -1118,6 +1137,7 @@ async function startOrchestrator() {
           }
           pumpQueue();
         } else if (msg.type === 'init_error') {
+          clearBootTimer();
           slot.recycled = true;
           slots.delete(slot);
           terminateChildProcess(child);
@@ -1158,6 +1178,7 @@ async function startOrchestrator() {
       });
 
       child.on('error', (err) => {
+        clearBootTimer();
         const task = slot.activeTask;
         if (task) {
           slot.activeTask = null;
@@ -1176,6 +1197,7 @@ async function startOrchestrator() {
       });
 
       child.on('exit', (code, signal) => {
+        clearBootTimer();
         if (slot.recycled || shuttingDown) return;
         const detail = signal ? `signal ${signal}` : `code ${code}`;
         const task = slot.activeTask;
