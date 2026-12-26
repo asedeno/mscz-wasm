@@ -104,7 +104,11 @@ EM_JS(void, qcanvas2d_js_init, (), {
         const rawH = rect.height || window.innerHeight || 800;
         const cssW = Math.max(320, Math.round(rawW));
         const cssH = Math.max(240, Math.round(rawH));
-        const dpr = window.devicePixelRatio || 1.0;
+        const rawDpr = window.devicePixelRatio || 1.0;
+        // Qt 5.15 QWidget/QBackingStore requires an integer DPR >= 1; fractional or <1
+        // browser zoom values clip child widgets and shrink the backing store. Snap up
+        // to an integer in [1, 3] and let CSS scale the canvas smoothly.
+        const dpr = Math.min(3, Math.max(1, Math.ceil(rawDpr - 1e-3)));
         const physW = Math.round(cssW * dpr);
         const physH = Math.round(cssH * dpr);
         if (canvas.width !== physW || canvas.height !== physH) {
@@ -618,9 +622,16 @@ void QCanvas2dCursor::changeCursor(QCursor *windowCursor, QWindow *)
 // QCanvas2dScreen
 // ---------------------------------------------------------------------------
 
+static qreal sanitizeDpr(qreal dpr)
+{
+    if (!(dpr > 0.0))
+        return 1.0;
+    return qBound<qreal>(1.0, qreal(qCeil(dpr - 1e-3)), 3.0);
+}
+
 QCanvas2dScreen::QCanvas2dScreen(int cssWidth, int cssHeight, qreal dpr)
     : m_geometry(0, 0, cssWidth, cssHeight)
-    , m_dpr(dpr > 0.0 ? dpr : 1.0)
+    , m_dpr(sanitizeDpr(dpr))
     , m_cursor(new QCanvas2dCursor)
 {
 }
@@ -628,7 +639,7 @@ QCanvas2dScreen::QCanvas2dScreen(int cssWidth, int cssHeight, qreal dpr)
 void QCanvas2dScreen::updateViewport(int cssWidth, int cssHeight, qreal dpr)
 {
     const QRect newGeom(0, 0, cssWidth, cssHeight);
-    const qreal newDpr = dpr > 0.0 ? dpr : 1.0;
+    const qreal newDpr = sanitizeDpr(dpr);
     const bool changed = (newGeom != m_geometry) || !qFuzzyCompare(newDpr, m_dpr);
     m_geometry = newGeom;
     m_dpr = newDpr;

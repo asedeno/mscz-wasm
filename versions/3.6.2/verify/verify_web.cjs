@@ -159,6 +159,18 @@ new Function('Module', 'require', '__dirname', '__filename', fs.readFileSync(msc
     throw new Error(`Round-trip reload mismatch!`);
   }
   console.log(`ROUND-TRIP RELOAD OK -> ${reloaded.parts.length} tabs preserved (${reloaded.parts.map((p) => `${p.title}:${p.pages}p`).join(', ')})`);
+  // Verify fractional and <1.0 browser zoom DPRs snap to integers in [1, 3]
+  for (const [rawDpr, expectDpr, expectW] of [[0.8, 1, 1440], [1.25, 2, 2880], [1.0, 1, 1440]]) {
+    global.window.devicePixelRatio = rawDpr;
+    global.window.dispatchEvent({ type: 'resize' });
+    await new Promise((r) => setTimeout(r, 80));
+    const m = global.window.__qcanvas2dMetrics;
+    if (!m || m.dpr !== expectDpr || fakeCanvas.width !== expectW) {
+      throw new Error(`DPR snap failed for raw=${rawDpr}: got metrics=${JSON.stringify(m)} canvas=${fakeCanvas.width}x${fakeCanvas.height}`);
+    }
+  }
+  console.log('DPR SNAP OK -> raw 0.8->1x, 1.25->2x, 1.0->1x');
+
   console.log('ALL MS3.6.2 WASM NODE VERIFICATION CHECKS PASSED!');
   process.exit(0);
 })().catch((err) => {
