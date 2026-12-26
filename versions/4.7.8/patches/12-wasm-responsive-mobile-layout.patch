@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/web/appshell/qml/Main.qml b/src/web/appshell/qml/Main.qml
+--- a/src/web/appshell/qml/Main.qml
++++ b/src/web/appshell/qml/Main.qml
+@@ -43,56 +43,40 @@
+         }
+     }
+ 
+-    AppMenuBar {
+-        id: appMenuBar
+-        anchors.top: parent.top
+-        anchors.left: parent.left
+-        anchors.right: parent.right
+-    }
++    property bool isCompact: root.width < 720
+ 
+     Item {
+-        id: contentItem
+-        anchors.top: appMenuBar.bottom
++        id: topBar
++        anchors.top: parent.top
+         anchors.left: parent.left
+         anchors.right: parent.right
+-        anchors.bottom: parent.bottom
+-
+-        StyledTabBar {
+-            id: bar
++        height: root.isCompact
++            ? (Math.max(appMenuBar.height, 32) + Math.max(playbackToolBar.height, 32))
++            : Math.max(appMenuBar.height, playbackToolBar.height, 36)
++
++        AppMenuBar {
++            id: appMenuBar
++            anchors.top: parent.top
+             anchors.left: parent.left
+-            anchors.margins: 16
+-            width: 300
+-
+-            StyledTabButton {
+-                text: "Notation"
+-            }
+-            StyledTabButton {
+-                text: "Dev"
+-            }
++            anchors.leftMargin: 4
++            anchors.right: root.isCompact ? parent.right : undefined
+         }
+ 
+         PlaybackToolBar {
+-            anchors.left: bar.right
++            id: playbackToolBar
++            anchors.top: root.isCompact ? appMenuBar.bottom : parent.top
++            anchors.left: root.isCompact ? parent.left : undefined
+             anchors.right: parent.right
+-            anchors.leftMargin: 16
++            anchors.leftMargin: root.isCompact ? 4 : 0
++            anchors.rightMargin: root.isCompact ? 4 : 12
+         }
++    }
+ 
+-        StackLayout {
+-            anchors.top: bar.bottom
+-            anchors.topMargin: 8
+-            anchors.bottom: parent.bottom
+-            anchors.left: parent.left
+-            anchors.right: parent.right
+-            currentIndex: bar.currentIndex
+-
+-            NotationFrame {
+-
+-            }
+-
+-            DevFrame {
+-
+-            }
+-
+-        }
++    NotationFrame {
++        id: notationFrame
++        anchors.top: topBar.bottom
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.bottom: parent.bottom
+     }
+ }
+diff --git a/src/web/appshell/qml/NotationFrame.qml b/src/web/appshell/qml/NotationFrame.qml
+--- a/src/web/appshell/qml/NotationFrame.qml
++++ b/src/web/appshell/qml/NotationFrame.qml
+@@ -32,25 +32,86 @@
+ import MuseScore.Inspector
+ 
+ Item {
++    id: root
++
++    property bool isCompact: root.width < 700
++    property bool sidebarOpen: !isCompact
++
++    onIsCompactChanged: {
++        sidebarOpen = !isCompact
++    }
+ 
+     Item {
+         id: toolbars
+ 
+         anchors.left: parent.left
+         anchors.right: parent.right
+-        height: notToolBar.height
++        height: Math.max(notToolBar.height, 32)
++        clip: true
++
++        FlatButton {
++            id: sidebarToggleBtn
++            anchors.left: parent.left
++            anchors.leftMargin: 4
++            anchors.verticalCenter: parent.verticalCenter
++            text: root.sidebarOpen ? "\u00ab" : "\u2630"
++            toolTipTitle: root.sidebarOpen ? "Hide panels" : "Show panels"
++            isNarrow: true
++            margins: 8
++            accentButton: root.isCompact && root.sidebarOpen
++            onClicked: root.sidebarOpen = !root.sidebarOpen
++        }
+ 
+         NoteInputBar {
+             id: notToolBar
++            anchors.left: sidebarToggleBtn.right
++            anchors.leftMargin: 4
++            anchors.right: parent.right
++            anchors.verticalCenter: parent.verticalCenter
+         }
+     }
+ 
+-    Item {
++    NotationView {
++        id: notationView
++        name: "MainNotationView"
++
++        anchors.top: toolbars.bottom
++        anchors.left: (!root.isCompact && root.sidebarOpen) ? leftPanel.right : parent.left
++        anchors.right: parent.right
++        anchors.bottom: parent.bottom
++
++        isNavigatorVisible: false
++        isBraillePanelVisible: false
++        isMainView: true
++    }
++
++    Rectangle {
++        id: drawerScrim
++        visible: root.isCompact && root.sidebarOpen
++        z: 9
++        anchors.top: toolbars.bottom
++        anchors.bottom: parent.bottom
++        anchors.left: leftPanel.right
++        anchors.right: parent.right
++        color: "#66000000"
++
++        MouseArea {
++            anchors.fill: parent
++            onClicked: root.sidebarOpen = false
++        }
++    }
++
++    Rectangle {
+         id: leftPanel
++        visible: root.sidebarOpen
++        z: 10
+         anchors.top: toolbars.bottom
+         anchors.bottom: parent.bottom
+         anchors.left: parent.left
+-        width: 300
++        width: root.isCompact ? Math.min(300, Math.max(220, root.width - 40)) : 300
++        color: ui.theme.backgroundPrimaryColor
++        border.width: root.isCompact ? 1 : 0
++        border.color: ui.theme.strokeColor
+ 
+         StyledTabBar {
+             id: bar
+@@ -91,18 +152,4 @@
+         }
+     }
+ 
+-    NotationView {
+-        id: notationView
+-        name: "MainNotationView"
+-
+-        anchors.top: toolbars.bottom
+-        anchors.left: leftPanel.right
+-        anchors.right: parent.right
+-        anchors.bottom: parent.bottom
+-
+-        isNavigatorVisible: false
+-        isBraillePanelVisible: false
+-        isMainView: true
+-    }
+-
+ }
+diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
+--- a/src/web/appjs/viewer/viewer.html
++++ b/src/web/appjs/viewer/viewer.html
+@@ -40,7 +40,7 @@
+         padding: 0 4px;
+         cursor: pointer;
+       }
+-      #screen { width: 100%; height: calc(100% - 40px); }
++      #screen { width: 100%; height: 100%; }
+     </style>
+   </head>
+   <body>

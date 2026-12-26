@@ -3,7 +3,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=0" />
   <title>MuseScore 3.6.2</title>
   <style>
     * { box-sizing: border-box; }
@@ -174,6 +174,7 @@
       animation: spin 0.85s linear infinite;
     }
     @keyframes spin { to { transform: rotate(360deg); } }
+    #qtcanvas { touch-action: none; }
     input[type="file"] { display: none; }
   </style>
 </head>
@@ -221,6 +222,46 @@
     const canvas = document.getElementById('qtcanvas');
     let ms3Ready = false;
     let hasOpenScore = false;
+
+    // Translate 2-finger pinch gestures on the canvas into throttled Ctrl+Wheel zoom events
+    // so iOS/Android Safari zooms the score instead of the whole page without flooding redraws.
+    let pinchDist = null;
+    let lastPinchZoomAt = 0;
+    const touchDist = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+    canvas.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 2) {
+        pinchDist = touchDist(e.touches[0], e.touches[1]);
+        e.preventDefault();
+      } else {
+        pinchDist = null;
+      }
+    }, { passive: false });
+    canvas.addEventListener('touchmove', (e) => {
+      if (e.touches.length === 2 && pinchDist !== null) {
+        e.preventDefault();
+        const now = performance.now();
+        if (now - lastPinchZoomAt < 140) return;
+        const d = touchDist(e.touches[0], e.touches[1]);
+        const delta = d - pinchDist;
+        if (Math.abs(delta) >= 24) {
+          const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+          const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+          canvas.dispatchEvent(new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            clientX: cx,
+            clientY: cy,
+            deltaY: delta > 0 ? -60 : 60,
+            ctrlKey: true,
+          }));
+          pinchDist = d;
+          lastPinchZoomAt = now;
+        }
+      }
+    }, { passive: false });
+    canvas.addEventListener('touchend', (e) => {
+      if (e.touches.length < 2) pinchDist = null;
+    }, { passive: true });
 
     const urlParams = new URLSearchParams(window.location.search);
     const hostConfig = (typeof window.MS3_CONFIG === 'object' && window.MS3_CONFIG) ? window.MS3_CONFIG : {};

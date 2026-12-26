@@ -207,6 +207,33 @@
       display: block;
       background: var(--bg);
     }
+    @media (max-width: 640px) {
+      header {
+        gap: 4px;
+        padding: 4px 6px;
+        min-height: 0;
+        font-size: 12px;
+      }
+      .brand, .sep, label[for="versionSelect"], .links {
+        display: none;
+      }
+      select, button, label.btn {
+        padding: 3px 6px;
+        font-size: 12px;
+      }
+      .status {
+        font-size: 11px;
+        margin-left: 2px;
+        max-width: 45vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .disclaimer {
+        font-size: 10px;
+        padding: 2px 6px;
+      }
+    }
   </style>
 </head>
 <body>
