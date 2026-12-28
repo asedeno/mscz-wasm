@@ -169,6 +169,8 @@ jobs:
     needs: [resolve-matrix, build-version]
     if: ${{ needs.resolve-matrix.outputs.versions != '[]' }}
     runs-on: ubuntu-latest
+    outputs:
+      make_latest: ${{ steps.relflags.outputs.make_latest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -299,3 +301,14 @@ jobs:
             /tmp/release-artifacts/SHA256SUMS.txt
             /tmp/release-artifacts/release-manifest.json
           generate_release_notes: true
+
+  deploy-pages:
+    needs: [verify-and-release]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.verify-and-release.outputs.make_latest == 'true' }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+    with:
+      tag: ${{ github.ref_name }}
