@@ -34,6 +34,8 @@ export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-%compiler% --version}"
 export CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
 export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-pch_defines,time_macros,include_file_mtime,include_file_ctime}"
 export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-2G}"
+# Strip build timestamps from Clang PCH files so ccache hits across fresh CI builds.
+export CXXFLAGS="${CXXFLAGS:+${CXXFLAGS} }-Xclang -fno-pch-timestamp"
 export EM_CACHE="${EM_CACHE:-${BUILD_DIR}/emcache}"
 mkdir -p "${CCACHE_DIR}" "${EM_CACHE}"
 if command -v ccache >/dev/null 2>&1; then
