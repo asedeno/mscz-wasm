@@ -105,9 +105,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/${{ matrix.version }}/ccache
-          key: ccache-${{ matrix.version }}-${{ hashFiles(format('versions/{0}/patches/**', matrix.version)) }}
+          key: ccache-v2-${{ matrix.version }}-${{ hashFiles(format('versions/{0}/patches/**', matrix.version), format('versions/{0}/build.sh', matrix.version)) }}
           restore-keys: |
-            ccache-${{ matrix.version }}-
+            ccache-v2-${{ matrix.version }}-
 
       - name: Build ${{ matrix.version }} (CLI + Web)
         run: |

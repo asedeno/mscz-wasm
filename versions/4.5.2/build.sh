@@ -29,8 +29,16 @@ export QT_ROOT_DIR="${QT_ROOT_DIR:-/opt/qt/6.10.2/wasm_singlethread}"
 export CMAKE_PREFIX_PATH="${QT_ROOT_DIR}"
 export CMAKE_TOOLCHAIN_FILE="${QT_ROOT_DIR}/lib/cmake/Qt6/qt.toolchain.cmake"
 export CCACHE_DIR="${CCACHE_DIR:-${BUILD_DIR}/ccache}"
+export CCACHE_BASEDIR="${CCACHE_BASEDIR:-${BUILD_DIR}}"
+export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-%compiler% --version}"
+export CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
+export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-pch_defines,time_macros,include_file_mtime,include_file_ctime}"
+export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-2G}"
 export EM_CACHE="${EM_CACHE:-${BUILD_DIR}/emcache}"
 mkdir -p "${CCACHE_DIR}" "${EM_CACHE}"
+if command -v ccache >/dev/null 2>&1; then
+    ccache -z
+fi
 
 # Seed writable EM_CACHE from pre-warmed image cache for non-root Docker builds
 EMSDK_CACHE_SRC="${EMSDK:-/opt/emsdk}/upstream/emscripten/cache"
@@ -126,4 +134,9 @@ if [ "${BUILD_WEB}" = "1" ]; then
         python3 "${WORK_DIR}/notices/generate_notices.py" "${SRC_DIR}" "${WORK_DIR}" "${OUT_WEB_DIR}"
     fi
     ls -lah "${OUT_WEB_DIR}" "${OUT_WEB_DIR}/sound"
+fi
+
+if command -v ccache >/dev/null 2>&1; then
+    echo "=== ccache stats ==="
+    ccache -s
 fi

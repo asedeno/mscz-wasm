@@ -35,8 +35,16 @@ fi
 export QT_WASM_PREFIX
 export PATH="${QT_WASM_PREFIX}/bin:${PATH}"
 export CCACHE_DIR="${CCACHE_DIR:-${BUILD_DIR}/ccache}"
+export CCACHE_BASEDIR="${CCACHE_BASEDIR:-${BUILD_DIR}}"
+export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-%compiler% --version}"
+export CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
+export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-pch_defines,time_macros,include_file_mtime,include_file_ctime}"
+export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-2G}"
 export EM_CACHE="${EM_CACHE:-${BUILD_DIR}/emcache}"
 mkdir -p "${CCACHE_DIR}" "${EM_CACHE}" "${OBJ_DIR}" "${QPA_OBJ_DIR}" "${OUT_DIR}"
+if command -v ccache >/dev/null 2>&1; then
+    ccache -z
+fi
 
 # Seed writable EM_CACHE from pre-warmed image cache so offline (--network=none) builds never fetch ports
 EMSDK_CACHE_SRC="${EMSDK:-/opt/emsdk}/upstream/emscripten/cache"
@@ -165,3 +173,7 @@ if [ -f "${NOTICES_SCRIPT}" ]; then
     python3 "${NOTICES_SCRIPT}" "${SRC_DIR}" "${SCRIPT_DIR}" "${OUT_DIR}"
 fi
 ls -lh "${OUT_DIR}" "${OUT_DIR}/fonts"
+if command -v ccache >/dev/null 2>&1; then
+    echo "=== ccache stats ==="
+    ccache -s
+fi
