@@ -51,7 +51,7 @@ diff --git a/mscore/palette/palettewidget.h b/mscore/palette/palettewidget.h
 diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
 --- a/mscore/palette/palettewidget.cpp
 +++ b/mscore/palette/palettewidget.cpp
-@@ -31,8 +31,38 @@
+@@ -31,8 +31,39 @@
  #include "libmscore/score.h"
  
  #include <QDir>
@@ -62,6 +62,7 @@ diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
  #include <QJsonObject>
 +#include <QPushButton>
 +#include <QRegularExpression>
++#include <QSet>
 +#include <emscripten.h>
 +
 +EM_JS(void, ms3_js_notify_palette_changed, (const char* filenameUtf8, const uchar* ptr, int len), {
@@ -170,7 +171,38 @@ diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
        }
  
  void PaletteWidget::ensurePopulated()
-@@ -239,7 +298,7 @@
+@@ -217,25 +277,34 @@
+       QStringList validCustomPaths;
++      QSet<QString> seenFileNames;
+       for (const QString& existing : qAsConst(_customPaletteFiles)) {
+-            const QString abs = QFileInfo(existing).absoluteFilePath();
+-            if (QFileInfo::exists(abs) && !validCustomPaths.contains(abs))
++            const QFileInfo fi(existing);
++            const QString abs = fi.absoluteFilePath();
++            const QString key = fi.fileName().toLower();
++            if (fi.exists() && !seenFileNames.contains(key)) {
++                  seenFileNames.insert(key);
+                   validCustomPaths.append(abs);
++                  }
+             }
+       for (const QString& dirPath : qAsConst(candidateDirs)) {
+             QDir dir(dirPath);
+             if (!dir.exists())
+                   continue;
+             const QStringList entries = dir.entryList(QStringList() << QStringLiteral("*.mpal"), QDir::Files, QDir::Name);
+             for (const QString& entry : entries) {
+-                  const QString abs = QFileInfo(dir.filePath(entry)).absoluteFilePath();
+-                  if (!validCustomPaths.contains(abs))
++                  const QFileInfo fi(dir.filePath(entry));
++                  const QString abs = fi.absoluteFilePath();
++                  const QString key = fi.fileName().toLower();
++                  if (!seenFileNames.contains(key)) {
++                        seenFileNames.insert(key);
+                         validCustomPaths.append(abs);
++                        }
+                   }
+             }
+       _customPaletteFiles = validCustomPaths;
  
        for (const QString& mpalPath : qAsConst(_customPaletteFiles)) {
              if (Palette* customSp = readPaletteArchive(mpalPath))
@@ -179,7 +211,7 @@ diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
              }
  
        // 2. Populate palettes from the active Workspace's PaletteTree when available
-@@ -304,6 +363,162 @@
+@@ -304,6 +374,175 @@
              }
        if (_searchBox && !_searchBox->text().trimmed().isEmpty())
              filterPalettes(_searchBox->text());
@@ -203,17 +235,30 @@ diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
 +      Palette* sp = _palettes[index];
 +      if (!sp)
 +            return;
++      const QString userPalDir = dataPath + QStringLiteral("/palettes");
 +      QString path = (index < _paletteFilePaths.size()) ? _paletteFilePaths[index] : QString();
-+      if (path.isEmpty()) {
-+            const QString palDir = dataPath + QStringLiteral("/palettes");
-+            QDir().mkpath(palDir);
-+            QString safe = sp->name().trimmed();
-+            safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("_"));
-+            if (safe.isEmpty())
-+                  safe = QStringLiteral("Custom");
-+            path = palDir + QStringLiteral("/") + safe + QStringLiteral(".mpal");
++      const QString sitePalPrefix = QFileInfo(mscoreGlobalShare + QStringLiteral("palettes")).absoluteFilePath();
++      const bool isSitePalette = !path.isEmpty() && QFileInfo(path).absoluteFilePath().startsWith(sitePalPrefix);
++      if (path.isEmpty() || isSitePalette) {
++            QDir().mkpath(userPalDir);
++            QString fileName;
++            if (isSitePalette) {
++                  fileName = QFileInfo(path).fileName();
++                  }
++            else {
++                  QString safe = sp->name().trimmed();
++                  safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]+")), QStringLiteral("_"));
++                  if (safe.isEmpty())
++                        safe = QStringLiteral("Custom");
++                  fileName = safe + QStringLiteral(".mpal");
++                  }
++            const QString newPath = userPalDir + QStringLiteral("/") + fileName;
 +            if (index < _paletteFilePaths.size())
-+                  _paletteFilePaths[index] = path;
++                  _paletteFilePaths[index] = newPath;
++            _customPaletteFiles.removeAll(path);
++            _customPaletteFiles.removeAll(newPath);
++            _customPaletteFiles.prepend(newPath);
++            path = newPath;
 +            }
 +      sp->write(path);
 +      QFile f(path);

@@ -394,7 +394,24 @@ function sendKey(key, code, mods = 0) {
 
   const badPal = await global.window.ms3.loadPalette(new Uint8Array([1, 2, 3, 4]), 'corrupt.mpal');
   assert.strictEqual(badPal.ok, false, 'Corrupt .mpal should be rejected cleanly');
-  console.log('4. Runtime loadPalette(Lead_Sheet_Pack.mpal -> 3 cells at dock index 0) + corrupt .mpal guard verified');
+
+  // Regression: a user palette with the same filename as a site palette must override it (not duplicate it)
+  const overridePrebootMpal = buildMpalArchive('Preboot Custom Edited', [
+    { name: 'Swing Mark', elementXml: '<StaffText><text>Swing</text></StaffText>' },
+    { name: 'Straight Mark', elementXml: '<StaffText><text>Straight</text></StaffText>' },
+    { name: 'Double Time', elementXml: '<StaffText><text>Double Time</text></StaffText>' },
+  ]);
+  const overrideRes = await global.window.ms3.loadPalette(overridePrebootMpal, 'Custom_Preboot.mpal');
+  assert.strictEqual(overrideRes.ok, true);
+  assert.strictEqual(overrideRes.cells, 3);
+  const prebootMatches = overrideRes.palettes.filter((p) => p.title.startsWith('Preboot Custom'));
+  assert.strictEqual(
+    prebootMatches.length,
+    1,
+    `User override of Custom_Preboot.mpal must replace site palette without duplicating it, got ${JSON.stringify(prebootMatches)}`,
+  );
+  assert.strictEqual(prebootMatches[0].title, 'Preboot Custom Edited');
+  console.log('4. Runtime loadPalette(Lead_Sheet_Pack.mpal -> 3 cells at dock index 0), site-palette override dedup, + corrupt .mpal guard verified');
 
   // 5. Verify runtime loadWorkspace(.workspace), switchWorkspace('Basic'), & corrupt archive rejection
   const runtimeWs = buildWorkspaceArchive('Reviewer_Workspace', [
@@ -424,7 +441,8 @@ function sendKey(key, code, mods = 0) {
   assert.strictEqual(basicRes.workspace, 'Basic');
   const basicTitles = basicRes.palettes.map((p) => p.title);
   assert(basicTitles.includes('Clefs') && basicTitles.includes('Key Signatures'), `Expected standard Basic palettes after switchWorkspace('Basic'), got ${JSON.stringify(basicTitles)}`);
-  assert.strictEqual(basicTitles[0], 'Lead Sheet Pack', 'Custom .mpal palettes should remain pinned at the top across workspace switches');
+  assert.strictEqual(basicTitles[0], 'Preboot Custom Edited', 'Custom .mpal palettes should remain pinned at the top across workspace switches');
+  assert.strictEqual(basicTitles[1], 'Lead Sheet Pack', 'Custom .mpal palettes should remain pinned at the top across workspace switches');
 
   const badWs = await global.window.ms3.loadWorkspace(new Uint8Array([0, 1, 2, 3]), 'corrupt.workspace');
   assert.strictEqual(badWs.ok, false, 'Corrupt .workspace should be rejected cleanly');
