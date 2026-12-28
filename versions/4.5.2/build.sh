@@ -59,6 +59,26 @@ echo "JOBS=${JOBS}"
 
 cd "${SRC_DIR}"
 
+# Retry CMake configure on transient raw.githubusercontent.com / muse_deps download blips
+# (SetupHarfBuzz.cmake uses file(DOWNLOAD) without STATUS checks, leaving 0-byte .cmake files).
+run_cmake_with_retry() {
+    local bdir="$1"
+    shift
+    local attempt
+    for attempt in 1 2 3; do
+        find "${bdir}/_deps" -type f -name '*.cmake' -size 0 -delete 2>/dev/null || true
+        if cmake "$@"; then
+            return 0
+        fi
+        if [ "${attempt}" -lt 3 ]; then
+            echo "WARNING: cmake configure failed (attempt ${attempt}/3); cleaning empty _deps files and retrying..." >&2
+            rm -rf "${bdir}/_deps/harfbuzz"
+            sleep $((attempt * 5))
+        fi
+    done
+    return 1
+}
+
 # Apply patches idempotently
 if [ -d "${PATCH_DIR}" ]; then
     for p in "${PATCH_DIR}"/*.patch; do
@@ -75,7 +95,8 @@ fi
 if [ "${BUILD_CLI}" = "1" ]; then
     echo "=== Configure headless mscore-cli (v4.5.2, wasm-cli) ==="
     mkdir -p "${BUILD_DIR}/build-cli" "${OUT_CLI_DIR}"
-    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}/build-cli" \
+    run_cmake_with_retry "${BUILD_DIR}/build-cli" \
+        -S "${SRC_DIR}" -B "${BUILD_DIR}/build-cli" \
         -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
@@ -108,7 +129,8 @@ fi
 if [ "${BUILD_WEB}" = "1" ]; then
     echo "=== Configure app-web (v4.5.2, audio=${ENABLE_AUDIO}) ==="
     mkdir -p "${BUILD_DIR}/build-web" "${OUT_WEB_DIR}"
-    cmake -S "${SRC_DIR}" -B "${BUILD_DIR}/build-web" \
+    run_cmake_with_retry "${BUILD_DIR}/build-web" \
+        -S "${SRC_DIR}" -B "${BUILD_DIR}/build-web" \
         -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="${CMAKE_TOOLCHAIN_FILE}" \
