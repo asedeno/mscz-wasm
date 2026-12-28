@@ -346,6 +346,21 @@ function sendKey(key, code, mods = 0) {
   await sleep(80);
   info = await global.window.ms3.getScoreInfo();
   assert.strictEqual(info.noteEntryMode, true, 'Runtime shortcut F8 should enter Note Entry mode');
+
+  // Regression: loading a full shortcuts.xml with TAB fret-0..9 must NOT unbind pad-note-* duration keys!
+  const tabOverlapXml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<Shortcuts>',
+    '  <SC><key>pad-note-4</key><seq>5</seq></SC>',
+    '  <SC><key>fret-5</key><seq>5</seq></SC>',
+    '</Shortcuts>',
+  ].join('\n');
+  const overlapRes = await global.window.ms3.loadShortcuts(tabOverlapXml);
+  assert.strictEqual(overlapRes.ok, true);
+  const pad4Sc = await global.window.ms3.getShortcut('pad-note-4');
+  assert.deepStrictEqual(pad4Sc.keys, ['5'], `fret-5 must not strip 5 from pad-note-4, got ${JSON.stringify(pad4Sc.keys)}`);
+  const fret5Sc = await global.window.ms3.getShortcut('fret-5');
+  assert.deepStrictEqual(fret5Sc.keys, ['5'], `fret-5 should keep 5, got ${JSON.stringify(fret5Sc.keys)}`);
   sendKey('Escape', 'Escape', 0);
   await sleep(80);
 

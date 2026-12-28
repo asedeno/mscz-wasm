@@ -612,12 +612,21 @@ index b76ff2be1e..28ca561896 100644
        f.close();
        }
  
-@@ -4504,20 +4507,35 @@ void Shortcut::read(XmlReader& e)
+@@ -4504,20 +4507,52 @@ void Shortcut::read(XmlReader& e)
  //   read
  //---------------------------------------------------------
  
 -void Shortcut::load()
-+static void unbindConflictingShortcut(Shortcut* owner, const QKeySequence& ks)
++static bool isRuntimeTabSwappedShortcut(const Shortcut* sc)
++      {
++      if (!sc)
++            return false;
++      const QByteArray& k = sc->key();
++      return k == "note-longa" || k == "note-breve" || k == "pad-rest" || k == "rest"
++             || (k.startsWith("pad-note-") && !k.endsWith("-TAB"));
++      }
++
++static void unbindConflictingShortcut(Shortcut* owner, const QKeySequence& ks, const QSet<QByteArray>* definedInFile = nullptr)
        {
 -      QFile f(dataPath + "/shortcuts.xml");
 -      if (!f.exists())
@@ -629,7 +638,15 @@ index b76ff2be1e..28ca561896 100644
 +      for (Shortcut* other : Shortcut::shortcuts()) {
 +            if (!other || other == owner)
 +                  continue;
-+            if ((other->state() & owner->state()) == 0)
++            if (definedInFile && definedInFile->contains(other->key()))
++                  continue;
++            int ownerState = owner->state();
++            int otherState = other->state();
++            if (isRuntimeTabSwappedShortcut(other))
++                  otherState &= ~STATE_NOTE_ENTRY_STAFF_TAB;
++            if (isRuntimeTabSwappedShortcut(owner))
++                  ownerState &= ~STATE_NOTE_ENTRY_STAFF_TAB;
++            if ((otherState & ownerState) == 0)
 +                  continue;
 +            if (other->keys().contains(ks)) {
 +                  QList<QKeySequence> remaining = other->keys();
@@ -713,16 +730,19 @@ index b76ff2be1e..28ca561896 100644
        dirty = false;
        }
  
-@@ -4620,6 +4660,8 @@ void Shortcut::loadFromNewFile(QString fileLocation)
+@@ -4620,6 +4676,11 @@ void Shortcut::loadFromNewFile(QString fileLocation)
++      QSet<QByteArray> definedKeys;
++      for (const Shortcut1& sc : list)
++            definedKeys.insert(sc.key);
        for (const Shortcut1& sc : list) {
              Shortcut* s = getShortcut(sc.key);
              if (s) {
 +                  for (const QKeySequence& ks : sc.keys)
-+                        unbindConflictingShortcut(s, ks);
++                        unbindConflictingShortcut(s, ks, &definedKeys);
                    s->setKeys(sc.keys);
                    s->setStandardKey(sc.standardKey);
                    }
-@@ -4662,15 +4704,34 @@ QActionGroup* Shortcut::getActionGroupForWidget(MsWidget w, Qt::ShortcutContext
+@@ -4662,15 +4723,37 @@ QActionGroup* Shortcut::getActionGroupForWidget(MsWidget w, Qt::ShortcutContext
  
  void Shortcut::resetToDefault()
        {
@@ -746,11 +766,14 @@ index b76ff2be1e..28ca561896 100644
 +      const QString siteFile = mscoreGlobalShare + "shortcuts/shortcuts.xml";
 +      if (QFile::exists(siteFile)) {
 +            const QList<Shortcut1> siteList = loadShortcuts(siteFile);
++            QSet<QByteArray> definedKeys;
++            for (const Shortcut1& sc : siteList)
++                  definedKeys.insert(sc.key);
 +            for (const Shortcut1& sc : siteList) {
 +                  Shortcut* s = getShortcut(sc.key);
 +                  if (s) {
 +                        for (const QKeySequence& ks : sc.keys)
-+                              unbindConflictingShortcut(s, ks);
++                              unbindConflictingShortcut(s, ks, &definedKeys);
 +                        s->setKeys(sc.keys);
 +                        s->setStandardKey(sc.standardKey);
 +                        }
