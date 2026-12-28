@@ -391,16 +391,31 @@
       }
     });
 
+    function resolveAssetUrl(path) {
+      const rawBase = hostConfig.assetsUrl || urlParams.get('assets') || '';
+      const base = rawBase ? (rawBase.endsWith('/') ? rawBase : rawBase + '/') : '';
+      const cb = hostConfig.cacheBust || urlParams.get('cb') || urlParams.get('v');
+      const full = base ? base + path.replace(/^\.?\//, '') : path;
+      if (!cb) return full;
+      return full + (full.includes('?') ? '&' : '?') + 'cb=' + encodeURIComponent(cb);
+    }
+
+    // Prefetch the default SoundFont immediately in parallel with Wasm download/boot.
+    const defaultSoundFontUrl = (hostConfig.soundFontUrl !== undefined)
+      ? hostConfig.soundFontUrl
+      : (urlParams.get('soundfont') || resolveAssetUrl('sound/MuseScore_General.sf3'));
+    const defaultSoundFontPromise = defaultSoundFontUrl
+      ? fetch(defaultSoundFontUrl, { mode: 'cors' })
+          .then((resp) => (resp.ok ? resp.arrayBuffer() : null))
+          .catch(() => null)
+      : Promise.resolve(null);
+
     async function loadDefaultSoundFont() {
-      const sfUrl = (hostConfig.soundFontUrl !== undefined)
-        ? hostConfig.soundFontUrl
-        : (urlParams.get('soundfont') || 'sound/MuseScore_General.sf3');
-      if (!sfUrl) return;
+      if (!defaultSoundFontUrl) return;
       try {
-        const resp = await fetch(sfUrl);
-        if (!resp.ok) return;
-        const buf = await resp.arrayBuffer();
-        const sfName = decodeURIComponent(sfUrl.split('?')[0].split('/').pop() || 'MuseScore_General.sf3');
+        const buf = await defaultSoundFontPromise;
+        if (!buf) return;
+        const sfName = decodeURIComponent(defaultSoundFontUrl.split('?')[0].split('/').pop() || 'MuseScore_General.sf3');
         await window.ms3.loadSoundFont(new Uint8Array(buf), sfName);
       } catch (e) {
         console.warn('[ms3] SoundFont load skipped:', e);
@@ -539,14 +554,7 @@
           }
         }
       ],
-      locateFile: function(path) {
-        const rawBase = hostConfig.assetsUrl || urlParams.get('assets') || '';
-        const base = rawBase ? (rawBase.endsWith('/') ? rawBase : rawBase + '/') : '';
-        const cb = hostConfig.cacheBust || urlParams.get('cb') || urlParams.get('v');
-        const full = base ? base + path.replace(/^\.?\//, '') : path;
-        if (!cb) return full;
-        return full + (full.includes('?') ? '&' : '?') + 'cb=' + encodeURIComponent(cb);
-      },
+      locateFile: resolveAssetUrl,
       print: function(text) { console.log('[ms3]', text); },
       printErr: function(text) { console.warn('[ms3]', text); },
       setStatus: function(text) {

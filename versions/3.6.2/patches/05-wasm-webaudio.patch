@@ -70,7 +70,7 @@ new file mode 100644
 index 0000000000..5a355f70d0
 --- /dev/null
 +++ b/audio/drivers/wasmaudio.cpp
-@@ -0,0 +1,575 @@
+@@ -0,0 +1,579 @@
 +//=============================================================================
 +//  Clean-room WebAudio Driver for MuseScore (WebAssembly)
 +//  SPDX-License-Identifier: GPL-2.0-only
@@ -339,6 +339,10 @@ index 0000000000..5a355f70d0
 +      for (const ev of gestureEvents) {
 +            window.addEventListener(ev, onGesture, true);
 +      }
++
++      // Eagerly create the AudioContext and register the AudioWorklet module at boot
++      // so the first user gesture only needs ctx.resume().
++      initAudioGraph();
 +});
 +
 +EM_JS(void, wasm_audio_js_ensure_running, (), {
