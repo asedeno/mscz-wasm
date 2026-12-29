@@ -422,15 +422,18 @@
       }
     }
 
+    let pendingTheme = null;
     window.addEventListener('ms3-ready', async () => {
       ms3Ready = true;
       fileInput.disabled = false;
       openLabel.classList.remove('disabled');
       loadingOverlay.classList.add('hidden');
       setStatus('Ready', 'ready');
-      const initialTheme = hostConfig.theme || urlParams.get('theme');
+      const initialTheme = (pendingTheme && pendingTheme.theme) || hostConfig.theme || urlParams.get('theme');
+      const initialCustom = (pendingTheme && 'custom' in pendingTheme) ? pendingTheme.custom : (hostConfig.customTheme || null);
+      pendingTheme = null;
       if (initialTheme === 'dark' || initialTheme === 'light') {
-        try { await window.ms3.setTheme(initialTheme); } catch (_) {}
+        try { await window.ms3.setTheme(initialTheme, initialCustom); } catch (_) {}
       }
       loadDefaultSoundFont();
       await populateSamples();
@@ -459,8 +462,11 @@
     window.addEventListener('message', (ev) => {
       const msg = ev.data;
       if (msg && msg.type === 'mscz:setTheme' && (msg.theme === 'dark' || msg.theme === 'light')) {
-        if (window.ms3 && typeof window.ms3.setTheme === 'function') {
-          window.ms3.setTheme(msg.theme).catch(() => {});
+        const custom = msg.custom || null;
+        if (ms3Ready && window.ms3 && typeof window.ms3.setTheme === 'function') {
+          window.ms3.setTheme(msg.theme, custom).catch(() => {});
+        } else {
+          pendingTheme = { theme: msg.theme, custom };
         }
       }
     });

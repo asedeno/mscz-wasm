@@ -456,10 +456,19 @@ function sendKey(key, code, mods = 0) {
   const darkRes = await global.window.ms3.setTheme('dark');
   assert.strictEqual(darkRes.ok, true, `setTheme('dark') failed: ${JSON.stringify(darkRes)}`);
   assert.strictEqual(darkRes.theme, 'dark');
+  assert.strictEqual(darkRes.custom, false);
+  const customRes = await global.window.ms3.setTheme('dark', {
+    palette: { Window: '#1a102b', WindowText: '#f5f0ff', Highlight: '#00d4ff' },
+    qss: 'QToolBar { border: 1px solid #ff2a9d; }',
+  });
+  assert.strictEqual(customRes.ok, true, `setTheme('dark', custom) failed: ${JSON.stringify(customRes)}`);
+  assert.strictEqual(customRes.theme, 'dark');
+  assert.strictEqual(customRes.custom, true);
   const lightRes = await global.window.ms3.setTheme('light');
   assert.strictEqual(lightRes.ok, true, `setTheme('light') failed: ${JSON.stringify(lightRes)}`);
   assert.strictEqual(lightRes.theme, 'light');
-  console.log(`6. Runtime savePalette(${savedPal.filename}, ${savedPal.size} bytes) & setTheme(dark/light) verified`);
+  assert.strictEqual(lightRes.custom, false);
+  console.log(`6. Runtime savePalette(${savedPal.filename}, ${savedPal.size} bytes) & setTheme(dark/custom/light) verified`);
 
   // 7. Verify multi-select palettes and palette layout persistence API
   const layoutRes = await global.window.ms3.setPaletteLayout({

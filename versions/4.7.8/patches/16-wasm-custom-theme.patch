@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: GPL-3.0-only
+--- a/src/app/exported_functions.cmake
++++ b/src/app/exported_functions.cmake
+@@ -1,2 +1,2 @@
+ 
+-set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_addSoundFont,_setTheme,_loadPalette,_deletePalette]")
++set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_addSoundFont,_setTheme,_setCustomTheme,_loadPalette,_deletePalette]")
+--- a/src/app/webapi_export.cpp
++++ b/src/app/webapi_export.cpp
+@@ -46,6 +46,12 @@
+ void setTheme(int dark) { WebApi::instance()->setTheme(dark != 0); }
+ 
+ EMSCRIPTEN_KEEPALIVE
++void setCustomTheme(int dark, const char* overridesJson)
++{
++    WebApi::instance()->setCustomTheme(dark != 0, overridesJson);
++}
++
++EMSCRIPTEN_KEEPALIVE
+ int loadPalette(const void* source, unsigned int len, const char* filename, int isSite)
+ {
+     return WebApi::instance()->loadPalette(source, len, filename, isSite != 0);
+--- a/src/web/appjs/webapi.h
++++ b/src/web/appjs/webapi.h
+@@ -59,6 +59,7 @@
+     void addSoundFont(const std::string& uri);
+     void startAudioProcessing();
+     void setTheme(bool dark);
++    void setCustomTheme(bool dark, const char* overridesJson);
+     int loadPalette(const void* source, unsigned int len, const char* filename, bool isSite);
+     int deletePalette(const char* filenameOrName);
+ 
+@@ -80,5 +81,6 @@
+     project::INotationProjectPtr m_currentProject;
+     std::vector<TrackedPalette> m_trackedCustomPalettes;
+     std::unordered_map<std::string, muse::ByteArray> m_sitePaletteBackups;
++    bool m_hasCustomTheme = false;
+ };
+ }
+--- a/src/web/appjs/webapi.cpp
++++ b/src/web/appjs/webapi.cpp
+@@ -26,8 +26,11 @@
+ #include <emscripten/val.h>
+ #endif
+ 
++#include <QColor>
+ #include <QDir>
+ #include <QFileInfo>
++#include <QJsonDocument>
++#include <QJsonObject>
+ #include <QRegularExpression>
+ 
+ #include "global/io/file.h"
+@@ -212,8 +215,73 @@
+ 
+ void WebApi::setTheme(bool dark)
+ {
+-    if (uiConfiguration()) {
+-        uiConfiguration()->setCurrentTheme(dark ? muse::ui::DARK_THEME_CODE : muse::ui::LIGHT_THEME_CODE);
++    if (!uiConfiguration()) {
++        return;
++    }
++    if (m_hasCustomTheme) {
++        uiConfiguration()->resetThemes();
++        m_hasCustomTheme = false;
++    }
++    uiConfiguration()->setCurrentTheme(dark ? muse::ui::DARK_THEME_CODE : muse::ui::LIGHT_THEME_CODE);
++}
++
++void WebApi::setCustomTheme(bool dark, const char* overridesJson)
++{
++    if (!uiConfiguration()) {
++        return;
++    }
++    uiConfiguration()->resetThemes();
++    uiConfiguration()->setCurrentTheme(dark ? muse::ui::DARK_THEME_CODE : muse::ui::LIGHT_THEME_CODE);
++    m_hasCustomTheme = false;
++
++    if (!overridesJson || !overridesJson[0]) {
++        return;
++    }
++
++    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(overridesJson));
++    if (!doc.isObject()) {
++        return;
++    }
++
++    const QJsonObject obj = doc.object();
++    const struct {
++        const char* name;
++        muse::ui::ThemeStyleKey key;
++    } colorKeys[] = {
++        { "backgroundPrimaryColor", muse::ui::BACKGROUND_PRIMARY_COLOR },
++        { "backgroundSecondaryColor", muse::ui::BACKGROUND_SECONDARY_COLOR },
++        { "backgroundTertiaryColor", muse::ui::BACKGROUND_TERTIARY_COLOR },
++        { "backgroundQuarternaryColor", muse::ui::BACKGROUND_QUARTERNARY_COLOR },
++        { "popupBackgroundColor", muse::ui::POPUP_BACKGROUND_COLOR },
++        { "projectTabColor", muse::ui::PROJECT_TAB_COLOR },
++        { "textFieldColor", muse::ui::TEXT_FIELD_COLOR },
++        { "accentColor", muse::ui::ACCENT_COLOR },
++        { "strokeColor", muse::ui::STROKE_COLOR },
++        { "strokeSecondaryColor", muse::ui::STROKE_SECONDARY_COLOR },
++        { "buttonColor", muse::ui::BUTTON_COLOR },
++        { "fontPrimaryColor", muse::ui::FONT_PRIMARY_COLOR },
++        { "fontSecondaryColor", muse::ui::FONT_SECONDARY_COLOR },
++        { "linkColor", muse::ui::LINK_COLOR },
++        { "focusColor", muse::ui::FOCUS_COLOR },
++        { "playColor", muse::ui::PLAY_COLOR },
++        { "recordColor", muse::ui::RECORD_COLOR },
++    };
++
++    for (const auto& entry : colorKeys) {
++        const QJsonValue v = obj.value(QLatin1String(entry.name));
++        if (v.isString()) {
++            const QColor c(v.toString());
++            if (c.isValid()) {
++                uiConfiguration()->setCurrentThemeStyleValue(entry.key, muse::Val(c));
++                m_hasCustomTheme = true;
++            }
++        }
++    }
++
++    const QJsonValue borderWidth = obj.value(QLatin1String("borderWidth"));
++    if (borderWidth.isDouble()) {
++        uiConfiguration()->setCurrentThemeStyleValue(muse::ui::BORDER_WIDTH, muse::Val(borderWidth.toDouble()));
++        m_hasCustomTheme = true;
+     }
+ }
+ 
+--- a/src/web/appjs/distr/muimpl.js
++++ b/src/web/appjs/distr/muimpl.js
+@@ -179,9 +179,32 @@
+         }
+     },
+ 
+-    setTheme: function(theme) {
+-        if (this.Module && typeof this.Module._setTheme === 'function') {
+-            const isDark = theme === true || String(theme || '').toLowerCase() === 'dark';
++    setTheme: function(theme, custom) {
++        if (!this.Module) {
++            return;
++        }
++        const isDark = theme === true || String(theme || '').toLowerCase() === 'dark';
++        let customJson = null;
++        if (custom && typeof custom === 'object') {
++            customJson = JSON.stringify(custom);
++        } else if (typeof custom === 'string' && custom.trim().length > 0) {
++            customJson = custom;
++        }
++        if (customJson) {
++            if (typeof this.Module.ccall === 'function') {
++                this.Module.ccall('setCustomTheme', null, ['number', 'string'], [isDark ? 1 : 0, customJson]);
++                return;
++            }
++            if (typeof this.Module._setCustomTheme === 'function' && this.Module.HEAPU8) {
++                const jsonBytes = new TextEncoder().encode(customJson + '\0');
++                const ptr = this.Module._malloc(jsonBytes.length);
++                this.Module.HEAPU8.set(jsonBytes, ptr);
++                this.Module._setCustomTheme(isDark ? 1 : 0, ptr);
++                this.Module._free(ptr);
++                return;
++            }
++        }
++        if (typeof this.Module._setTheme === 'function') {
+             this.Module._setTheme(isDark ? 1 : 0);
+         }
+     }
+--- a/src/web/appjs/viewer/viewer.html
++++ b/src/web/appjs/viewer/viewer.html
+@@ -118,6 +118,15 @@
+           });
+         }
+ 
++        let pendingTheme = null;
++        const earlyThemeHandler = (ev) => {
++          const msg = ev.data;
++          if (msg && msg.type === 'mscz:setTheme' && (msg.theme === 'dark' || msg.theme === 'light')) {
++            pendingTheme = { theme: msg.theme, custom: msg.custom || null };
++          }
++        };
++        window.addEventListener('message', earlyThemeHandler);
++
+         window.muapi = await createMuApi({
+ 
+           // properties
+@@ -156,9 +165,12 @@
+           }
+         }, { capture: true });
+ 
+-        const initialTheme = new URLSearchParams(window.location.search).get('theme');
++        window.removeEventListener('message', earlyThemeHandler);
++        const initialTheme = (pendingTheme && pendingTheme.theme) || new URLSearchParams(window.location.search).get('theme');
++        const initialCustom = (pendingTheme && 'custom' in pendingTheme) ? pendingTheme.custom : null;
++        pendingTheme = null;
+         if (initialTheme === 'dark' || initialTheme === 'light') {
+-          window.muapi.setTheme(initialTheme);
++          window.muapi.setTheme(initialTheme, initialCustom);
+         }
+ 
+         const sitePalettes = await sitePalettesPromise;
+@@ -172,7 +184,7 @@
+         window.addEventListener('message', (ev) => {
+           const msg = ev.data;
+           if (msg && msg.type === 'mscz:setTheme' && (msg.theme === 'dark' || msg.theme === 'light')) {
+-            window.muapi.setTheme(msg.theme);
++            window.muapi.setTheme(msg.theme, msg.custom || null);
+           }
+         });
+     } catch (e) {

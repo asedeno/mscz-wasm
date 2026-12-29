@@ -51,8 +51,9 @@ Applied idempotently by `build.sh` on top of `v4.7.8` (all `GPL-3.0-only`):
   + duplicate part-name disambiguation, and persistent `wasm_cli_daemon.cpp`
   entrypoint.
 - [`06-wasm-theme-sync.patch`](patches/06-wasm-theme-sync.patch): Live
-  light/dark theme switching via `window.muapi.setTheme('dark' | 'light')`,
-  `?theme=dark|light`, and `postMessage({ type: 'mscz:setTheme', theme })`.
+  light/dark theme switching via `window.muapi.setTheme('dark' | 'light', custom?)`,
+  `?theme=dark|light`, and `postMessage({ type: 'mscz:setTheme', theme, custom? })`
+  (supporting optional `IUiConfiguration` theme style color/border overrides).
 - [`07-wasm-file-new-and-menus.patch`](patches/07-wasm-file-new-and-menus.patch):
   Prompts to close the current score in `File → New…` under `Q_OS_WASM`,
   adds `File → Parts…`, prunes dead `Edit → History` and `Diagnostics`, and

@@ -83,8 +83,9 @@ Environment toggles for `build.sh`:
   layout, `InteractiveProvider` fixes, and `viewer.html`/`muapi.js`
   integration.
 - [`patches/07-wasm-theme-sync.patch`](patches/07-wasm-theme-sync.patch): Live
-  light/dark theme switching via `window.muapi.setTheme('dark' | 'light')`,
-  `?theme=dark|light`, and `postMessage({ type: 'mscz:setTheme', theme })`.
+  light/dark theme switching via `window.muapi.setTheme('dark' | 'light', custom?)`,
+  `?theme=dark|light`, and `postMessage({ type: 'mscz:setTheme', theme, custom? })`
+  (supporting optional `IUiConfiguration` theme style color/border overrides).
 - [`patches/08-wasm-file-new-and-menus.patch`](patches/08-wasm-file-new-and-menus.patch):
   Prompts to close the current score in `File → New…` under `Q_OS_WASM`,
   pre-opens all part tabs on project load, prunes dead `Edit → History`, and
