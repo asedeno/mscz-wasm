@@ -479,6 +479,37 @@ function sendKey(key, code, mods = 0) {
   assert.strictEqual(gotLayout.selectedPalettes.length, 2);
   console.log(`7. Multi-select palettes (${gotLayout.selectedPalettes.join(' + ')}) & layout state API verified`);
 
+  // 8. Verify full UI layout state API (docks, windowState, and palette layout round-trip)
+  const defaultUi = await global.window.ms3.getUiLayout();
+  assert.strictEqual(defaultUi.ok, true, `getUiLayout failed: ${JSON.stringify(defaultUi)}`);
+  assert(typeof defaultUi.windowState === 'string' && defaultUi.windowState.length > 0, 'Expected non-empty base64 windowState');
+  assert.strictEqual(defaultUi.showPalette, true);
+  assert.strictEqual(defaultUi.showInspector, true);
+  assert.strictEqual(defaultUi.showNavigator, false);
+
+  const updatedUi = await global.window.ms3.setUiLayout({
+    showPalette: true,
+    showInspector: false,
+    showNavigator: true,
+    showPianoKeyboard: true,
+    palette: {
+      dockWidth: 250,
+      selectedPalettes: ['Clefs'],
+    },
+  });
+  assert.strictEqual(updatedUi.ok, true, `setUiLayout failed: ${JSON.stringify(updatedUi)}`);
+  assert.strictEqual(updatedUi.showInspector, false, 'Expected Inspector hidden after setUiLayout');
+  assert.strictEqual(updatedUi.showNavigator, true, 'Expected Navigator shown after setUiLayout');
+  assert.strictEqual(updatedUi.showPianoKeyboard, true, 'Expected Piano Keyboard shown after setUiLayout');
+  assert.deepStrictEqual(updatedUi.palette.selectedPalettes, ['Clefs']);
+
+  const restoredUi = await global.window.ms3.setUiLayout(defaultUi);
+  assert.strictEqual(restoredUi.ok, true);
+  assert.strictEqual(restoredUi.showInspector, true, 'Expected Inspector restored to default');
+  assert.strictEqual(restoredUi.showNavigator, false, 'Expected Navigator restored to default');
+  assert.strictEqual(restoredUi.showPianoKeyboard, false, 'Expected Piano Keyboard restored to default');
+  console.log('8. Full UI layout state API (getUiLayout / setUiLayout docks + windowState + palette) verified');
+
   console.log('ALL CUSTOMIZATION VERIFICATIONS PASSED!');
   process.exit(0);
 })().catch((err) => {
