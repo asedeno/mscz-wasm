@@ -461,6 +461,24 @@ function sendKey(key, code, mods = 0) {
   assert.strictEqual(lightRes.theme, 'light');
   console.log(`6. Runtime savePalette(${savedPal.filename}, ${savedPal.size} bytes) & setTheme(dark/light) verified`);
 
+  // 7. Verify multi-select palettes and palette layout persistence API
+  const layoutRes = await global.window.ms3.setPaletteLayout({
+    dockWidth: 260,
+    splitterSizes: [180, 320],
+    selectedPalettes: ['Clefs', 'Key Signatures'],
+  });
+  assert.strictEqual(layoutRes.ok, true, `setPaletteLayout failed: ${JSON.stringify(layoutRes)}`);
+  assert(
+    Array.isArray(layoutRes.selectedPalettes) &&
+      layoutRes.selectedPalettes.includes('Clefs') &&
+      layoutRes.selectedPalettes.includes('Key Signatures'),
+    `Expected both Clefs and Key Signatures selected, got ${JSON.stringify(layoutRes.selectedPalettes)}`,
+  );
+  const gotLayout = await global.window.ms3.getPaletteLayout();
+  assert.strictEqual(gotLayout.ok, true);
+  assert.strictEqual(gotLayout.selectedPalettes.length, 2);
+  console.log(`7. Multi-select palettes (${gotLayout.selectedPalettes.join(' + ')}) & layout state API verified`);
+
   console.log('ALL CUSTOMIZATION VERIFICATIONS PASSED!');
   process.exit(0);
 })().catch((err) => {

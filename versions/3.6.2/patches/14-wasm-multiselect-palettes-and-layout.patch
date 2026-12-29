@@ -1,0 +1,734 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/palette/palettewidget.h b/mscore/palette/palettewidget.h
+--- a/mscore/palette/palettewidget.h
++++ b/mscore/palette/palettewidget.h
+@@ -23,11 +23,15 @@
+ #include <QtCore/qglobal.h>
+ #include <QDockWidget>
+ #include <QJsonArray>
++#include <QJsonObject>
+ #include <QLineEdit>
+ #include <QListWidget>
+ #include <QPushButton>
+-#include <QStackedWidget>
++#include <QScrollArea>
++#include <QSplitter>
+ #include <QStringList>
++#include <QTimer>
++#include <QVBoxLayout>
+ #include <QVector>
+ 
+ #ifdef Q_OS_WASM
+@@ -47,26 +51,40 @@
+ 
+       PaletteWorkspace* _workspace = nullptr;
+       QLineEdit* _searchBox = nullptr;
++      QSplitter* _splitter = nullptr;
+       QListWidget* _categoryList = nullptr;
+-      QStackedWidget* _stack = nullptr;
++      QScrollArea* _scrollArea = nullptr;
++      QWidget* _accordionContainer = nullptr;
++      QVBoxLayout* _accordionLayout = nullptr;
+       QVector<Palette*> _palettes;
++      QVector<QWidget*> _paletteSections;
+       QVector<bool> _paletteCustomFlags;
+       QVector<QString> _paletteFilePaths;
+       QStringList _customPaletteFiles;
++      QStringList _paletteOrder;
+       QPushButton* _newBtn = nullptr;
+       QPushButton* _exportBtn = nullptr;
+       QPushButton* _deleteBtn = nullptr;
++      QTimer* _layoutNotifyTimer = nullptr;
+       bool _populated = false;
+       bool wasShown = false;
++      bool _suppressLayoutNotify = false;
++      bool _userAdjustedSplitter = false;
+ 
+       void populatePalettes();
++      void applyDefaultSplitterSizes();
+       void clearPalettePages();
+       void addPalettePage(Palette* sp, bool isCustom = false, const QString& filePath = QString());
++      void movePalette(int idx, int delta);
++      void syncVisiblePalettes();
++      int activeCustomPaletteRow() const;
+       void filterPalettes(const QString& text);
+       void retranslate();
+       void ensureWorkspaceConnections();
+       void updateCustomToolbarState();
+       void persistCustomPalette(int index, bool triggerDownload = false);
++      void scheduleLayoutNotify();
++      void emitLayoutChanged();
+ 
+    private slots:
+       void onWorkspacePalettesChanged();
+@@ -83,12 +101,15 @@
+       bool savePaletteToBytes(const QString& nameOrTitle, QByteArray* outBytes, QString* outFilename = nullptr);
+       int paletteCount() const { return _palettes.size(); }
+       QJsonArray paletteSummaryJson() const;
++      QJsonObject paletteLayoutJson() const;
++      void applyPaletteLayout(const QJsonObject& layout);
+ 
+       void activateSearchBox();
+       void applyCurrentPaletteElement();
+       void notifyElementDraggedToScoreView();
+ 
+       void showEvent(QShowEvent* event) override;
++      void resizeEvent(QResizeEvent* event) override;
+       void changeEvent(QEvent* evt) override;
+       };
+ 
+diff --git a/mscore/palette/palettewidget.cpp b/mscore/palette/palettewidget.cpp
+--- a/mscore/palette/palettewidget.cpp
++++ b/mscore/palette/palettewidget.cpp
+@@ -35,12 +35,20 @@
+ #include <QFileInfo>
+ #include <QHBoxLayout>
+ #include <QInputDialog>
++#include <QJsonDocument>
+ #include <QJsonObject>
++#include <QLabel>
+ #include <QPushButton>
+ #include <QRegularExpression>
++#include <QResizeEvent>
+ #include <QSet>
+ #include <emscripten.h>
+ 
++EM_JS(void, ms3_js_notify_palette_layout_changed, (const char* jsonUtf8), {
++      if (typeof window === 'undefined' || !window.ms3 || typeof window.ms3.onPaletteLayoutChanged !== 'function') return;
++      try { window.ms3.onPaletteLayoutChanged(JSON.parse(UTF8ToString(jsonUtf8))); } catch (e) { console.error(e); }
++});
++
+ EM_JS(void, ms3_js_notify_palette_changed, (const char* filenameUtf8, const uchar* ptr, int len), {
+       if (typeof window === 'undefined' || !window.ms3 || typeof window.ms3.onPaletteChanged !== 'function') return;
+       const copy = new Uint8Array(len);
+@@ -158,24 +166,42 @@
+       btnBar->addWidget(_deleteBtn);
+       vbox->addLayout(btnBar);
+ 
+-      QSplitter* splitter = new QSplitter(Qt::Vertical, container);
+-      _categoryList = new QListWidget(splitter);
++      _splitter = new QSplitter(Qt::Vertical, container);
++      _categoryList = new QListWidget(_splitter);
+       _categoryList->setUniformItemSizes(true);
+-      _categoryList->setMinimumHeight(110);
++      _categoryList->setMinimumHeight(80);
++      _categoryList->setSelectionMode(QAbstractItemView::MultiSelection);
+ 
+-      _stack = new QStackedWidget(splitter);
+-      splitter->addWidget(_categoryList);
+-      splitter->addWidget(_stack);
+-      splitter->setStretchFactor(0, 2);
+-      splitter->setStretchFactor(1, 5);
+-      vbox->addWidget(splitter, 1);
++      _scrollArea = new QScrollArea(_splitter);
++      _scrollArea->setWidgetResizable(true);
++      _scrollArea->setFrameShape(QFrame::NoFrame);
++      _accordionContainer = new QWidget(_scrollArea);
++      _accordionLayout = new QVBoxLayout(_accordionContainer);
++      _accordionLayout->setContentsMargins(0, 0, 0, 0);
++      _accordionLayout->setSpacing(6);
++      _accordionLayout->addStretch(1);
++      _scrollArea->setWidget(_accordionContainer);
++
++      _splitter->addWidget(_categoryList);
++      _splitter->addWidget(_scrollArea);
++      _splitter->setStretchFactor(0, 2);
++      _splitter->setStretchFactor(1, 5);
++      vbox->addWidget(_splitter, 1);
+ 
+       setWidget(container);
+ 
+-      connect(_categoryList, &QListWidget::currentRowChanged, this, [this](int row) {
+-            if (row >= 0 && row < _stack->count())
+-                  _stack->setCurrentIndex(row);
+-            updateCustomToolbarState();
++      _layoutNotifyTimer = new QTimer(this);
++      _layoutNotifyTimer->setSingleShot(true);
++      _layoutNotifyTimer->setInterval(250);
++      connect(_layoutNotifyTimer, &QTimer::timeout, this, &PaletteWidget::emitLayoutChanged);
++
++      connect(_categoryList, &QListWidget::itemSelectionChanged, this, [this]() {
++            syncVisiblePalettes();
++            scheduleLayoutNotify();
++            });
++      connect(_splitter, &QSplitter::splitterMoved, this, [this](int, int) {
++            _userAdjustedSplitter = true;
++            scheduleLayoutNotify();
+             });
+       connect(_searchBox, &QLineEdit::textChanged, this, &PaletteWidget::filterPalettes);
+       connect(_newBtn, &QPushButton::clicked, this, &PaletteWidget::onNewCustomPalette);
+@@ -210,13 +236,13 @@
+ 
+ void PaletteWidget::clearPalettePages()
+       {
+-      if (!_stack || !_categoryList)
++      if (!_accordionLayout || !_categoryList)
+             return;
+-      while (_stack->count() > 0) {
+-            QWidget* w = _stack->widget(0);
+-            _stack->removeWidget(w);
+-            delete w;
++      for (QWidget* section : qAsConst(_paletteSections)) {
++            _accordionLayout->removeWidget(section);
++            delete section;
+             }
++      _paletteSections.clear();
+       _palettes.clear();
+       _paletteCustomFlags.clear();
+       _paletteFilePaths.clear();
+@@ -225,27 +251,140 @@
+ 
+ void PaletteWidget::addPalettePage(Palette* sp, bool isCustom, const QString& filePath)
+       {
+-      if (!sp)
++      if (!sp || !_accordionContainer || !_accordionLayout)
+             return;
+       sp->setReadOnly(!isCustom);
+       sp->setShowContextMenu(isCustom);
+       sp->setAcceptDrops(isCustom);
+-      PaletteScrollArea* psa = new PaletteScrollArea(sp, _stack);
+-      psa->setRestrictHeight(false);
+       const QString title = qApp->translate("Palette", sp->name().toUtf8().constData()).replace("&&", "&");
+       const int idx = _palettes.size();
++
++      QWidget* section = new QWidget(_accordionContainer);
++      QVBoxLayout* secLayout = new QVBoxLayout(section);
++      secLayout->setContentsMargins(0, 0, 0, 4);
++      secLayout->setSpacing(2);
++
++      QHBoxLayout* hdrLayout = new QHBoxLayout();
++      hdrLayout->setContentsMargins(2, 2, 2, 0);
++      hdrLayout->setSpacing(4);
++      QLabel* hdrLabel = new QLabel(title, section);
++      QFont hdrFont = hdrLabel->font();
++      hdrFont.setBold(true);
++      hdrLabel->setFont(hdrFont);
++      QPushButton* upBtn = new QPushButton(QStringLiteral("↑"), section);
++      upBtn->setFlat(true);
++      upBtn->setFixedSize(20, 20);
++      upBtn->setToolTip(QStringLiteral("Move palette up"));
++      connect(upBtn, &QPushButton::clicked, this, [this, section]() {
++            const int curIdx = _paletteSections.indexOf(section);
++            if (curIdx >= 0)
++                  movePalette(curIdx, -1);
++            });
++      QPushButton* downBtn = new QPushButton(QStringLiteral("↓"), section);
++      downBtn->setFlat(true);
++      downBtn->setFixedSize(20, 20);
++      downBtn->setToolTip(QStringLiteral("Move palette down"));
++      connect(downBtn, &QPushButton::clicked, this, [this, section]() {
++            const int curIdx = _paletteSections.indexOf(section);
++            if (curIdx >= 0)
++                  movePalette(curIdx, +1);
++            });
++      QPushButton* closeBtn = new QPushButton(QStringLiteral("×"), section);
++      closeBtn->setFlat(true);
++      closeBtn->setFixedSize(20, 20);
++      closeBtn->setToolTip(QStringLiteral("Hide palette"));
++      connect(closeBtn, &QPushButton::clicked, this, [this, section]() {
++            const int curIdx = _paletteSections.indexOf(section);
++            if (_categoryList && curIdx >= 0 && curIdx < _categoryList->count()) {
++                  if (QListWidgetItem* item = _categoryList->item(curIdx))
++                        item->setSelected(false);
++                  }
++            });
++      hdrLayout->addWidget(hdrLabel, 1);
++      hdrLayout->addWidget(upBtn);
++      hdrLayout->addWidget(downBtn);
++      hdrLayout->addWidget(closeBtn);
++      secLayout->addLayout(hdrLayout);
++
++      sp->setParent(section);
++      sp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
++      secLayout->addWidget(sp);
++      section->setVisible(false);
++
++      // Insert before the trailing stretch item.
++      const int insertPos = qMax(0, _accordionLayout->count() - 1);
++      _accordionLayout->insertWidget(insertPos, section);
++
+       _categoryList->addItem(title);
+-      _stack->addWidget(psa);
++      _paletteSections.push_back(section);
+       _palettes.push_back(sp);
+       _paletteCustomFlags.push_back(isCustom);
+       _paletteFilePaths.push_back(filePath);
+       if (isCustom) {
+-            connect(sp, &Palette::changed, this, [this, idx]() {
+-                  persistCustomPalette(idx, false);
++            connect(sp, &Palette::changed, this, [this, sp]() {
++                  const int curIdx = _palettes.indexOf(sp);
++                  if (curIdx >= 0)
++                        persistCustomPalette(curIdx, false);
+                   });
+             }
+       }
+ 
++void PaletteWidget::movePalette(int idx, int delta)
++      {
++      if (idx < 0 || idx >= _palettes.size() || (delta != -1 && delta != 1))
++            return;
++
++      // Prefer swapping with the nearest visible/selected palette in the chosen direction
++      // so reordering open palettes has an immediate visible effect.
++      int targetIdx = -1;
++      for (int i = idx + delta; i >= 0 && i < _palettes.size(); i += delta) {
++            if (_categoryList && _categoryList->item(i) && _categoryList->item(i)->isSelected() && !_categoryList->item(i)->isHidden()) {
++                  targetIdx = i;
++                  break;
++                  }
++            }
++      if (targetIdx < 0)
++            targetIdx = idx + delta;
++      if (targetIdx < 0 || targetIdx >= _palettes.size() || targetIdx == idx)
++            return;
++
++      _paletteOrder.clear();
++      for (const Palette* p : qAsConst(_palettes))
++            _paletteOrder.append(p->name());
++      _paletteOrder.swapItemsAt(idx, targetIdx);
++
++      rebuildPalettes();
++      scheduleLayoutNotify();
++      }
++
++void PaletteWidget::syncVisiblePalettes()
++      {
++      if (!_categoryList)
++            return;
++      for (int i = 0; i < _paletteSections.size() && i < _categoryList->count(); ++i) {
++            QListWidgetItem* item = _categoryList->item(i);
++            const bool show = item && item->isSelected() && !item->isHidden();
++            _paletteSections[i]->setVisible(show);
++            }
++      updateCustomToolbarState();
++      }
++
++int PaletteWidget::activeCustomPaletteRow() const
++      {
++      if (!_categoryList)
++            return -1;
++      const int cur = _categoryList->currentRow();
++      if (cur >= 0 && cur < _paletteCustomFlags.size() && _paletteCustomFlags[cur]) {
++            if (QListWidgetItem* item = _categoryList->item(cur); item && item->isSelected())
++                  return cur;
++            }
++      for (int i = 0; i < _paletteCustomFlags.size() && i < _categoryList->count(); ++i) {
++            if (_paletteCustomFlags[i] && _categoryList->item(i) && _categoryList->item(i)->isSelected())
++                  return i;
++            }
++      return -1;
++      }
++
+ void PaletteWidget::ensurePopulated()
+       {
+       if (!_populated && gscore)
+@@ -265,9 +404,14 @@
+             return;
+       ensureWorkspaceConnections();
+ 
++      QStringList prevSelectedNames;
++      if (_categoryList) {
++            for (int i = 0; i < _palettes.size() && i < _categoryList->count(); ++i) {
++                  if (_categoryList->item(i) && _categoryList->item(i)->isSelected())
++                        prevSelectedNames.append(_palettes[i]->name());
++                  }
++            }
+       QString targetSelection = preferredSelection;
+-      if (targetSelection.isEmpty() && _categoryList && _categoryList->currentRow() >= 0 && _categoryList->currentRow() < _palettes.size())
+-            targetSelection = _palettes[_categoryList->currentRow()]->name();
+ 
+       _populated = true;
+       const bool prevBlocked = _categoryList->blockSignals(true);
+@@ -355,30 +499,87 @@
+             addPalettePage(MuseScore::newFramePalette());
+             }
+ 
++      if (!_paletteOrder.isEmpty() && _palettes.size() > 1) {
++            QVector<int> perm(_palettes.size());
++            for (int i = 0; i < perm.size(); ++i)
++                  perm[i] = i;
++            std::stable_sort(perm.begin(), perm.end(), [this](int a, int b) {
++                  const int pa = _paletteOrder.indexOf(_palettes[a]->name());
++                  const int pb = _paletteOrder.indexOf(_palettes[b]->name());
++                  if (pa >= 0 && pb >= 0)
++                        return pa < pb;
++                  if (pa >= 0)
++                        return !_paletteCustomFlags[b];
++                  if (pb >= 0)
++                        return _paletteCustomFlags[a];
++                  return a < b;
++                  });
++
++            QVector<Palette*> newPalettes;
++            QVector<QWidget*> newSections;
++            QVector<bool> newFlags;
++            QVector<QString> newPaths;
++            QStringList newTitles;
++            newPalettes.reserve(perm.size());
++            newSections.reserve(perm.size());
++            newFlags.reserve(perm.size());
++            newPaths.reserve(perm.size());
++            for (int idx : perm) {
++                  newPalettes.push_back(_palettes[idx]);
++                  newSections.push_back(_paletteSections[idx]);
++                  newFlags.push_back(_paletteCustomFlags[idx]);
++                  newPaths.push_back(_paletteFilePaths[idx]);
++                  newTitles.push_back(_categoryList->item(idx)->text());
++                  _accordionLayout->removeWidget(_paletteSections[idx]);
++                  }
++            _categoryList->clear();
++            for (int i = 0; i < newSections.size(); ++i) {
++                  _accordionLayout->insertWidget(i, newSections[i]);
++                  _categoryList->addItem(newTitles[i]);
++                  }
++            _palettes = newPalettes;
++            _paletteSections = newSections;
++            _paletteCustomFlags = newFlags;
++            _paletteFilePaths = newPaths;
++            }
++
+       _categoryList->blockSignals(prevBlocked);
+ 
+-      int selectRow = 0;
++      const bool prevBlock2 = _categoryList->blockSignals(true);
++      _categoryList->clearSelection();
++      int firstSelectedRow = -1;
++      for (int i = 0; i < _palettes.size(); ++i) {
++            if (prevSelectedNames.contains(_palettes[i]->name())) {
++                  _categoryList->item(i)->setSelected(true);
++                  if (firstSelectedRow < 0)
++                        firstSelectedRow = i;
++                  }
++            }
+       if (!targetSelection.isEmpty()) {
+             for (int i = 0; i < _palettes.size(); ++i) {
+                   if (_palettes[i]->name() == targetSelection || _categoryList->item(i)->text() == targetSelection) {
+-                        selectRow = i;
++                        _categoryList->item(i)->setSelected(true);
++                        firstSelectedRow = i;
+                         break;
+                         }
+                   }
+             }
+-      if (_categoryList->count() > 0) {
+-            _categoryList->setCurrentRow(selectRow);
+-            if (_stack && selectRow >= 0 && selectRow < _stack->count())
+-                  _stack->setCurrentIndex(selectRow);
+-            }
++      if (firstSelectedRow < 0 && _categoryList->count() > 0) {
++            _categoryList->item(0)->setSelected(true);
++            firstSelectedRow = 0;
++            }
++      if (firstSelectedRow >= 0)
++            _categoryList->setCurrentRow(firstSelectedRow, QItemSelectionModel::NoUpdate);
++      _categoryList->blockSignals(prevBlock2);
++
+       if (_searchBox && !_searchBox->text().trimmed().isEmpty())
+             filterPalettes(_searchBox->text());
+-      updateCustomToolbarState();
++      syncVisiblePalettes();
+       }
+ 
+ void PaletteWidget::updateCustomToolbarState()
+       {
+-      const int row = _categoryList ? _categoryList->currentRow() : -1;
++      const int row = activeCustomPaletteRow();
+       const bool isCustom = (row >= 0 && row < _paletteCustomFlags.size() && _paletteCustomFlags[row]);
+       if (_exportBtn)
+             _exportBtn->setEnabled(isCustom);
+@@ -481,14 +682,14 @@
+ 
+ void PaletteWidget::onExportCustomPalette()
+       {
+-      const int row = _categoryList ? _categoryList->currentRow() : -1;
++      const int row = activeCustomPaletteRow();
+       if (row >= 0 && row < _paletteCustomFlags.size() && _paletteCustomFlags[row])
+             persistCustomPalette(row, true);
+       }
+ 
+ void PaletteWidget::onDeleteCustomPalette()
+       {
+-      const int row = _categoryList ? _categoryList->currentRow() : -1;
++      const int row = activeCustomPaletteRow();
+       if (row < 0 || row >= _paletteFilePaths.size())
+             return;
+       const QString path = _paletteFilePaths[row];
+@@ -581,12 +782,115 @@
+             obj["rawName"] = sp->name();
+             obj["cells"] = sp->size();
+             obj["custom"] = (i < _paletteCustomFlags.size()) ? _paletteCustomFlags[i] : false;
+-            obj["selected"] = (_categoryList && _categoryList->currentRow() == i);
++            obj["selected"] = (_categoryList && _categoryList->item(i) && _categoryList->item(i)->isSelected());
+             arr.append(obj);
+             }
+       return arr;
+       }
+ 
++QJsonObject PaletteWidget::paletteLayoutJson() const
++      {
++      QJsonObject obj;
++      obj["dockWidth"] = width();
++      QJsonArray splitArr;
++      if (_splitter) {
++            for (int sz : _splitter->sizes())
++                  splitArr.append(sz);
++            }
++      obj["splitterSizes"] = splitArr;
++      QJsonArray selArr;
++      if (_categoryList) {
++            for (int i = 0; i < _palettes.size() && i < _categoryList->count(); ++i) {
++                  if (_categoryList->item(i) && _categoryList->item(i)->isSelected())
++                        selArr.append(_palettes[i]->name());
++                  }
++            }
++      obj["selectedPalettes"] = selArr;
++      if (!_paletteOrder.isEmpty()) {
++            QJsonArray orderArr;
++            for (const QString& n : qAsConst(_paletteOrder))
++                  orderArr.append(n);
++            obj["paletteOrder"] = orderArr;
++            }
++      return obj;
++      }
++
++void PaletteWidget::applyPaletteLayout(const QJsonObject& layout)
++      {
++      ensurePopulated();
++      _suppressLayoutNotify = true;
++      if (layout.contains("paletteOrder") && layout.value("paletteOrder").isArray()) {
++            QStringList nextOrder;
++            for (const QJsonValue& v : layout.value("paletteOrder").toArray()) {
++                  const QString s = v.toString();
++                  if (!s.isEmpty() && !nextOrder.contains(s))
++                        nextOrder.append(s);
++                  }
++            if (!nextOrder.isEmpty()) {
++                  _paletteOrder = nextOrder;
++                  rebuildPalettes();
++                  }
++            }
++      if (layout.contains("dockWidth")) {
++            const int w = layout.value("dockWidth").toInt(0);
++            if (w >= 140 && w <= 700 && mscore)
++                  mscore->resizeDocks({ this }, { w }, Qt::Horizontal);
++            }
++      if (_splitter && layout.contains("splitterSizes") && layout.value("splitterSizes").isArray()) {
++            const QJsonArray arr = layout.value("splitterSizes").toArray();
++            if (arr.size() == 2) {
++                  const int s0 = arr[0].toInt(0);
++                  const int s1 = arr[1].toInt(0);
++                  if (s0 >= 60 && s1 >= 60) {
++                        _splitter->setSizes({ s0, s1 });
++                        _userAdjustedSplitter = true;
++                        }
++                  }
++            }
++      if (_categoryList && layout.contains("selectedPalettes") && layout.value("selectedPalettes").isArray()) {
++            const QJsonArray arr = layout.value("selectedPalettes").toArray();
++            QSet<QString> wanted;
++            for (const QJsonValue& v : arr)
++                  wanted.insert(v.toString());
++            if (!wanted.isEmpty()) {
++                  const bool prevBlocked = _categoryList->blockSignals(true);
++                  _categoryList->clearSelection();
++                  int firstRow = -1;
++                  for (int i = 0; i < _palettes.size() && i < _categoryList->count(); ++i) {
++                        if (wanted.contains(_palettes[i]->name()) || wanted.contains(_categoryList->item(i)->text())) {
++                              _categoryList->item(i)->setSelected(true);
++                              if (firstRow < 0)
++                                    firstRow = i;
++                              }
++                        }
++                  if (firstRow < 0 && _categoryList->count() > 0) {
++                        _categoryList->item(0)->setSelected(true);
++                        firstRow = 0;
++                        }
++                  if (firstRow >= 0)
++                        _categoryList->setCurrentRow(firstRow, QItemSelectionModel::NoUpdate);
++                  _categoryList->blockSignals(prevBlocked);
++                  syncVisiblePalettes();
++                  }
++            }
++      _suppressLayoutNotify = false;
++      }
++
++void PaletteWidget::scheduleLayoutNotify()
++      {
++      if (_suppressLayoutNotify || !wasShown || !_layoutNotifyTimer)
++            return;
++      _layoutNotifyTimer->start();
++      }
++
++void PaletteWidget::emitLayoutChanged()
++      {
++      if (_suppressLayoutNotify || !wasShown)
++            return;
++      const QByteArray json = QJsonDocument(paletteLayoutJson()).toJson(QJsonDocument::Compact);
++      ms3_js_notify_palette_layout_changed(json.constData());
++      }
++
+ void PaletteWidget::filterPalettes(const QString& text)
+       {
+       if (!_populated && gscore)
+@@ -613,8 +917,22 @@
+                         firstMatch = i;
+                   }
+             }
+-      if (firstMatch >= 0 && (_categoryList->currentRow() < 0 || _categoryList->item(_categoryList->currentRow())->isHidden()))
+-            _categoryList->setCurrentRow(firstMatch);
++      if (firstMatch >= 0) {
++            bool anyVisibleSelected = false;
++            for (int i = 0; i < _categoryList->count(); ++i) {
++                  if (_categoryList->item(i)->isSelected() && !_categoryList->item(i)->isHidden()) {
++                        anyVisibleSelected = true;
++                        break;
++                        }
++                  }
++            if (!anyVisibleSelected) {
++                  const bool prevBlocked = _categoryList->blockSignals(true);
++                  _categoryList->item(firstMatch)->setSelected(true);
++                  _categoryList->setCurrentRow(firstMatch, QItemSelectionModel::NoUpdate);
++                  _categoryList->blockSignals(prevBlocked);
++                  }
++            }
++      syncVisiblePalettes();
+       }
+ 
+ void PaletteWidget::retranslate()
+@@ -634,7 +952,18 @@
+ 
+ void PaletteWidget::applyCurrentPaletteElement()
+       {
+-      const int idx = _stack ? _stack->currentIndex() : -1;
++      if (!_categoryList)
++            return;
++      int idx = _categoryList->currentRow();
++      if (idx < 0 || idx >= _palettes.size() || !_categoryList->item(idx) || !_categoryList->item(idx)->isSelected()) {
++            idx = -1;
++            for (int i = 0; i < _palettes.size() && i < _categoryList->count(); ++i) {
++                  if (_categoryList->item(i) && _categoryList->item(i)->isSelected()) {
++                        idx = i;
++                        break;
++                        }
++                  }
++            }
+       if (idx >= 0 && idx < _palettes.size())
+             _palettes[idx]->applyPaletteElement();
+       }
+@@ -643,6 +972,21 @@
+       {
+       }
+ 
++void PaletteWidget::applyDefaultSplitterSizes()
++      {
++      if (!_splitter || !_categoryList || _userAdjustedSplitter)
++            return;
++      const int totalH = qMax(_splitter->height(), height() - 90);
++      if (totalH <= 160)
++            return;
++      const int rowH = qMax(18, _categoryList->sizeHintForRow(0));
++      const int neededListH = (_categoryList->count() > 0) ? (rowH * _categoryList->count() + 10) : 220;
++      const int maxListH = qMax(180, (totalH * 50) / 100);
++      const int listH = qBound(120, neededListH, maxListH);
++      const int palH = qMax(160, totalH - listH);
++      _splitter->setSizes({ listH, palH });
++      }
++
+ void PaletteWidget::showEvent(QShowEvent* evt)
+       {
+       if (!_populated && gscore)
+@@ -650,11 +994,28 @@
+       QDockWidget::showEvent(evt);
+       if (!wasShown) {
+             wasShown = true;
++            _suppressLayoutNotify = true;
+             if (mscore)
+                   mscore->resizeDocks({ this }, { int(210 * guiScaling) }, Qt::Horizontal);
++            applyDefaultSplitterSizes();
++            _suppressLayoutNotify = false;
++            QTimer::singleShot(0, this, [this]() {
++                  if (!_userAdjustedSplitter) {
++                        _suppressLayoutNotify = true;
++                        applyDefaultSplitterSizes();
++                        _suppressLayoutNotify = false;
++                        }
++                  });
+             }
+       }
+ 
++void PaletteWidget::resizeEvent(QResizeEvent* evt)
++      {
++      QDockWidget::resizeEvent(evt);
++      if (wasShown && evt && evt->oldSize().width() > 0 && evt->size().width() != evt->oldSize().width())
++            scheduleLayoutNotify();
++      }
++
+ void PaletteWidget::changeEvent(QEvent* evt)
+       {
+       QDockWidget::changeEvent(evt);
+diff --git a/mscore/wasm_bridge.cpp b/mscore/wasm_bridge.cpp
+--- a/mscore/wasm_bridge.cpp
++++ b/mscore/wasm_bridge.cpp
+@@ -60,7 +60,9 @@
+       OpLoadWorkspace = 14,
+       OpSwitchWorkspace = 15,
+       OpSetTheme = 16,
+-      OpSavePalette = 17
++      OpSavePalette = 17,
++      OpGetPaletteLayout = 18,
++      OpSetPaletteLayout = 19
+       };
+ 
+ EM_JS(void, ms3_js_init_api, (), {
+@@ -167,6 +169,13 @@
+             savePalette(name) {
+                   return enqueueOp(17, String(name || ""), 0, null);
+             },
++            getPaletteLayout() {
++                  return enqueueOp(18, "", 0, null);
++            },
++            setPaletteLayout(layout) {
++                  const json = (typeof layout === "string") ? layout : JSON.stringify(layout || {});
++                  return enqueueOp(19, json, 0, null);
++            },
+             setTheme(theme) {
+                   const t = String(theme || "").toLowerCase() === "dark" ? "dark" : "light";
+                   return enqueueOp(16, t, t === "dark" ? 1 : 0, null);
+@@ -761,6 +770,36 @@
+                         ms3_js_resolve_bytes(id, nullptr, 0, "");
+                         }
+                   }
++            else if (op == OpGetPaletteLayout) {
++                  PaletteWidget* pw = mscore->getPaletteWidget();
++                  QJsonObject res;
++                  if (pw) {
++                        res = pw->paletteLayoutJson();
++                        res["ok"] = true;
++                        }
++                  else {
++                        res["ok"] = false;
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
++            else if (op == OpSetPaletteLayout) {
++                  PaletteWidget* pw = mscore->getPaletteWidget();
++                  QJsonObject res;
++                  const QJsonDocument doc = QJsonDocument::fromJson(strArg.toUtf8());
++                  if (pw && doc.isObject()) {
++                        pw->applyPaletteLayout(doc.object());
++                        QCoreApplication::sendPostedEvents();
++                        flushGuiFrame();
++                        res = pw->paletteLayoutJson();
++                        res["ok"] = true;
++                        }
++                  else {
++                        res["ok"] = false;
++                        }
++                  const QByteArray json = QJsonDocument(res).toJson(QJsonDocument::Compact);
++                  ms3_js_resolve_json(id, json.constData());
++                  }
+             else if (op == OpGetPalettes) {
+                   QJsonObject res;
+                   PaletteWidget* pw = mscore->getPaletteWidget();
