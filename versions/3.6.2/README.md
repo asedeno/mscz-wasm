@@ -174,6 +174,9 @@ MuseScore 4.x (`GPL-3.0-only`), and host web applications:
   - `16-wasm-custom-theme.patch` — Optional custom `QPalette` color-role and
     Qt stylesheet (`qss`) overrides via `window.ms3.setTheme(theme, custom)`
     and `postMessage({ type: 'mscz:setTheme', theme, custom })`.
+  - `17-wasm-wheel-zoom-steps.patch` — Normalizes `Ctrl+wheel` zoom steps in
+    `ScoreView::wheelEvent` using `angleDelta / 120` instead of
+    `pixelDelta / PIXELSSTEPSFACTOR` under Wasm, matching 4.5.2 and 4.7.8.
   - `11-wasm-menu-and-file-hooks.patch` — Wires `File → Open…`, `File → Save`,
     `View → Full Screen` (`Ctrl+U`), and `Image Capture` (`fotomode` PNG
     download and `navigator.clipboard.write` copy) to browser/host APIs, hides

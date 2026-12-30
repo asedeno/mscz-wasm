@@ -1,0 +1,22 @@
+diff --git a/mscore/events.cpp b/mscore/events.cpp
+--- a/mscore/events.cpp
++++ b/mscore/events.cpp
+@@ -151,7 +151,18 @@ void ScoreView::wheelEvent(QWheelEvent* event)
+       if (!pixelsScrolled.isNull()) {
+             dx = pixelsScrolled.x();
+             dy = pixelsScrolled.y();
++#ifdef Q_OS_WASM
++            // Qt 5 Wasm populates pixelDelta with browser WheelEvent.deltaY (~100-120 per mouse notch);
++            // dividing by PIXELSSTEPSFACTOR (5) jumps ~20 zoom steps per notch (100% -> 317% -> 1000%).
++            // Use angleDelta (or normalize pixelDelta by 120) for zoom/chromatic steps while keeping
++            // pixelDelta for smooth panning.
++            if (!stepsScrolled.isNull())
++                  nReal = static_cast<qreal>(stepsScrolled.y()) / 120.0;
++            else
++                  nReal = static_cast<qreal>(dy) / 120.0;
++#else
+             nReal = static_cast<qreal>(dy) / PIXELSSTEPSFACTOR;
++#endif
+             }
+       else if (!stepsScrolled.isNull()) {
+             dx = static_cast<qreal>(stepsScrolled.x()) * qMax(2, width() / 10) / 120;
