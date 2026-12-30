@@ -40,6 +40,8 @@ namespace {
 
 constexpr int TITLEBAR_HEIGHT = 26;
 constexpr int FRAME_BORDER = 1;
+constexpr int SHADOW_OFFSET_X = 3;
+constexpr int SHADOW_OFFSET_Y = 4;
 
 enum BrowserEventType {
     EvResize = 1,
@@ -895,6 +897,12 @@ QRect QCanvas2dWindow::outerGeometry() const
     return g.adjusted(-m_margins.left(), -m_margins.top(), m_margins.right(), m_margins.bottom());
 }
 
+QRect QCanvas2dWindow::paintedGeometry() const
+{
+    const QRect outer = outerGeometry();
+    return m_decorated ? outer.united(outer.translated(SHADOW_OFFSET_X, SHADOW_OFFSET_Y)) : outer;
+}
+
 QRect QCanvas2dWindow::titleBarRect() const
 {
     if (!m_decorated)
@@ -934,14 +942,14 @@ void QCanvas2dWindow::setGeometry(const QRect &rect)
 
 void QCanvas2dWindow::applyGeometry(const QRect &rect)
 {
-    const QRect oldOuter = outerGeometry();
+    const QRect oldPainted = paintedGeometry();
     QPlatformWindow::setGeometry(rect);
     if (m_visible) {
         QWindowSystemInterface::handleGeometryChange(window(), rect);
         QWindowSystemInterface::handleExposeEvent(window(), QRect(QPoint(0, 0), rect.size()));
         if (auto *integ = QCanvas2dIntegration::instance()) {
-            integ->markDirty(oldOuter);
-            integ->markDirty(outerGeometry());
+            integ->markDirty(oldPainted);
+            integ->markDirty(paintedGeometry());
         }
     }
 }
@@ -1007,9 +1015,9 @@ void QCanvas2dWindow::setVisible(bool visible)
         if (window()->type() != Qt::ToolTip && window()->type() != Qt::Popup)
             QWindowSystemInterface::handleWindowActivated(window());
         QWindowSystemInterface::handleExposeEvent(window(), QRect(QPoint(0, 0), g.size()));
-        integ->markDirty(outerGeometry());
+        integ->markDirty(paintedGeometry());
     } else {
-        integ->markDirty(outerGeometry());
+        integ->markDirty(paintedGeometry());
         QWindowSystemInterface::handleExposeEvent(window(), QRegion());
         // Re-activate topmost remaining focusable window
         const auto &stack = integ->windowStack();
@@ -1437,7 +1445,7 @@ void QCanvas2dIntegration::raiseWindow(QCanvas2dWindow *win)
     } else {
         m_windows.append(win);
     }
-    markDirty(win->outerGeometry());
+    markDirty(win->paintedGeometry());
 }
 
 void QCanvas2dIntegration::lowerWindow(QCanvas2dWindow *win)
@@ -1446,7 +1454,7 @@ void QCanvas2dIntegration::lowerWindow(QCanvas2dWindow *win)
         return;
     m_windows.removeAll(win);
     m_windows.prepend(win);
-    markDirty(win->outerGeometry());
+    markDirty(win->paintedGeometry());
 }
 
 void QCanvas2dIntegration::markDirty(const QRect &logicalRect)
@@ -1499,12 +1507,12 @@ void QCanvas2dIntegration::compositeAndBlitIfDirty()
         if (!cw->isVisible())
             continue;
         const QRect outer = cw->outerGeometry();
-        if (!outer.adjusted(-6, -6, 6, 6).intersects(dirtyLog))
+        if (!cw->paintedGeometry().adjusted(-2, -2, 2, 2).intersects(dirtyLog))
             continue;
 
         if (cw->hasDecoration()) {
             // Subtle drop shadow + title bar + border
-            p.fillRect(outer.translated(3, 4), QColor(0, 0, 0, 80));
+            p.fillRect(outer.translated(SHADOW_OFFSET_X, SHADOW_OFFSET_Y), QColor(0, 0, 0, 80));
             const bool isActive = (cw->window() == activeWin);
             const QRect tb = cw->titleBarRect();
             p.fillRect(tb, isActive ? QColor(0x3e, 0x44, 0x52) : QColor(0x33, 0x35, 0x3b));

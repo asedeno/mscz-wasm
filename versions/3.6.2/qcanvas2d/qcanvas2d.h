@@ -120,6 +120,7 @@ public:
     bool hasDecoration() const { return m_decorated; }
     bool isPrimaryMainWindow() const { return m_isMain; }
     QRect outerGeometry() const;
+    QRect paintedGeometry() const;
     QRect closeButtonRect() const;
     QRect titleBarRect() const;
     QString title() const { return m_title; }
