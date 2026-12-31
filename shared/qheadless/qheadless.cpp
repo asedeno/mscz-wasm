@@ -17,13 +17,11 @@ class QHeadlessFontDatabase : public QFreeTypeFontDatabase
 public:
     void populateFontDatabase() override
     {
-        QStringList dirs;
         const QByteArray envDir = qgetenv("QT_QPA_FONTDIR");
-        if (!envDir.isEmpty()) {
-            dirs << QString::fromUtf8(envDir);
+        if (envDir.isEmpty()) {
+            return;
         }
-        dirs << QStringLiteral("/usr/share/mscore-4.5/fonts")
-             << QStringLiteral("/usr/share/fonts");
+        const QStringList dirs = QString::fromUtf8(envDir).split(QLatin1Char(':'), Qt::SkipEmptyParts);
 
         for (const QString& root : dirs) {
             QDir d(root);
