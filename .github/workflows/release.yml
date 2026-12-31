@@ -50,7 +50,15 @@ jobs:
               ).returncode == 0:
                   out = subprocess.check_output(['git', 'diff', '--name-only', before, head], text=True)
                   changed = [line.strip() for line in out.splitlines() if line.strip()]
-                  selected = [v for v in all_vers if any(f.startswith(f'versions/{v}/') for f in changed)]
+                  ms4_shared_changed = any(
+                      f.startswith('shared/ms4-wasm/') or f.startswith('shared/qheadless/')
+                      for f in changed
+                  )
+                  selected = [
+                      v for v in all_vers
+                      if any(f.startswith(f'versions/{v}/') for f in changed)
+                      or (ms4_shared_changed and v.startswith('4.'))
+                  ]
               else:
                   selected = all_vers
           else:
@@ -105,9 +113,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/${{ matrix.version }}/ccache
-          key: ccache-v2-${{ matrix.version }}-${{ hashFiles(format('versions/{0}/patches/**', matrix.version), format('versions/{0}/build.sh', matrix.version)) }}
+          key: ccache-v3-${{ matrix.version }}-${{ hashFiles(format('versions/{0}/patches/**', matrix.version), format('versions/{0}/wasm-src/**', matrix.version), format('versions/{0}/cli/**', matrix.version), format('versions/{0}/build.sh', matrix.version), 'shared/**') }}
           restore-keys: |
-            ccache-v2-${{ matrix.version }}-
+            ccache-v3-${{ matrix.version }}-
 
       - name: Build ${{ matrix.version }} (CLI + Web)
         run: |
