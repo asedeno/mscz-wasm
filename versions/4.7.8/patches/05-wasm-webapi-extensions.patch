@@ -1,0 +1,543 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/exported_functions.cmake b/src/app/exported_functions.cmake
+index 911dba31..486e6194 100644
+--- a/src/app/exported_functions.cmake
++++ b/src/app/exported_functions.cmake
+@@ -1,2 +1,2 @@
+ 
+-set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_startAudioProcessing,_addSoundFont]")
++set(EXPORTED_FUNCTIONS "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_load,_save,_startAudioProcessing,_addSoundFont,_setTheme,_loadPalette,_deletePalette]")
+diff --git a/src/app/webapi_export.cpp b/src/app/webapi_export.cpp
+index 3d3d05b5..0e63a9a7 100644
+--- a/src/app/webapi_export.cpp
++++ b/src/app/webapi_export.cpp
+@@ -30,6 +30,9 @@ extern "C" {
+ EMSCRIPTEN_KEEPALIVE
+ void load(const void* source, unsigned int len) { WebApi::instance()->load(source, len); }
+ 
++EMSCRIPTEN_KEEPALIVE
++void save() { WebApi::instance()->save(); }
++
+ EMSCRIPTEN_KEEPALIVE
+ void addSoundFont(const char* uri)
+ {
+@@ -38,4 +41,19 @@ void addSoundFont(const char* uri)
+ 
+ EMSCRIPTEN_KEEPALIVE
+ void startAudioProcessing() { WebApi::instance()->startAudioProcessing(); }
++
++EMSCRIPTEN_KEEPALIVE
++void setTheme(int dark, const char* overridesJson)
++{
++    WebApi::instance()->setTheme(dark != 0, overridesJson);
++}
++
++EMSCRIPTEN_KEEPALIVE
++int loadPalette(const void* source, unsigned int len, const char* filename, int isSite)
++{
++    return WebApi::instance()->loadPalette(source, len, filename, isSite != 0);
++}
++
++EMSCRIPTEN_KEEPALIVE
++int deletePalette(const char* filenameOrName) { return WebApi::instance()->deletePalette(filenameOrName); }
+ }
+diff --git a/src/web/appjs/appjsmodule.cpp b/src/web/appjs/appjsmodule.cpp
+index f4028bb8..439b0408 100644
+--- a/src/web/appjs/appjsmodule.cpp
++++ b/src/web/appjs/appjsmodule.cpp
+@@ -35,7 +35,7 @@ std::string AppJsModule::moduleName() const
+ 
+ void AppJsModule::onInit(const muse::IApplication::RunMode&)
+ {
+-    WebApi::instance()->init();
++    WebApi::instance()->init(iocContext());
+ }
+ 
+ void AppJsModule::onDeinit()
+diff --git a/src/web/appjs/webapi.cpp b/src/web/appjs/webapi.cpp
+index 7479f3ad..daa4777a 100644
+--- a/src/web/appjs/webapi.cpp
++++ b/src/web/appjs/webapi.cpp
+@@ -26,7 +26,16 @@
+ #include <emscripten/val.h>
+ #endif
+ 
++#include <QColor>
++#include <QDir>
++#include <QFileInfo>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QRegularExpression>
++#include <QSet>
++
+ #include "global/io/file.h"
++#include "ui/internal/themeconverter.h"
+ 
+ #include "log.h"
+ 
+@@ -43,6 +52,27 @@ static void callJsWithBytes(const char* fnname, const uint8_t* data, size_t size
+     emscripten::val::module_property(fnname)(jsArray);
+ }
+ 
++static void callJsPaletteChanged(const std::string& filename, const uint8_t* data, size_t size)
++{
++    emscripten::val mod = emscripten::val::module_property("onPaletteChanged");
++    if (mod.typeOf().as<std::string>() != "function") {
++        return;
++    }
++    emscripten::val jsArray = emscripten::val::global("Uint8Array").new_(
++        emscripten::typed_memory_view(size, data)
++    );
++    mod(filename, jsArray);
++}
++
++static void callJsPaletteDeleted(const std::string& filename)
++{
++    emscripten::val mod = emscripten::val::module_property("onPaletteDeleted");
++    if (mod.typeOf().as<std::string>() != "function") {
++        return;
++    }
++    mod(filename);
++}
++
+ #else
+ 
+ static void callJsWithBytes(const char*, const uint8_t*, size_t)
+@@ -50,8 +80,43 @@ static void callJsWithBytes(const char*, const uint8_t*, size_t)
+     NOT_SUPPORTED;
+ }
+ 
++static void callJsPaletteChanged(const std::string&, const uint8_t*, size_t) {}
++static void callJsPaletteDeleted(const std::string&) {}
++
+ #endif
+ 
++static QString sanitizePaletteFilename(const QString& raw, const QString& fallbackName)
++{
++    QString base = QFileInfo(raw.trimmed()).fileName();
++    if (base.isEmpty()) {
++        base = fallbackName.trimmed();
++    }
++    base.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._ -]+")), QStringLiteral("_"));
++    if (base.isEmpty()) {
++        base = QStringLiteral("Custom");
++    }
++    if (!base.endsWith(QStringLiteral(".mpal"), Qt::CaseInsensitive)) {
++        base += QStringLiteral(".mpal");
++    }
++    return base;
++}
++
++static muse::ByteArray serializePaletteToBytes(const mu::palette::PalettePtr& pp)
++{
++    muse::ByteArray out;
++    if (!pp) {
++        return out;
++    }
++    QDir().mkpath("/mu/temp");
++    const QString tmpPath = QStringLiteral("/mu/temp/_pal_export.mpal");
++    io::File::remove(tmpPath.toStdString());
++    if (pp->writeToFile(tmpPath)) {
++        io::File::readFile(tmpPath.toStdString(), out);
++    }
++    io::File::remove(tmpPath.toStdString());
++    return out;
++}
++
+ WebApi* WebApi::instance()
+ {
+     static WebApi a;
+@@ -59,11 +124,13 @@ WebApi* WebApi::instance()
+     return &a;
+ }
+ 
+-void WebApi::init()
++void WebApi::init(const muse::modularity::ContextPtr& ctx)
+ {
++    *static_cast<muse::Contextable*>(this) = muse::Contextable(ctx);
++
+     auto onProjectChanged = [this]() {
+         if (m_currentProject) {
+-            m_currentProject->saveComplited().resetOnReceive(this);
++            m_currentProject->saveComplited().disconnect(this);
+         }
+ 
+         m_currentProject = globalContext()->currentProject();
+@@ -78,13 +145,27 @@ void WebApi::init()
+     globalContext()->currentProjectChanged().onNotify(this, onProjectChanged);
+ 
+     onProjectChanged();
++
++    if (paletteProvider()) {
++        paletteProvider()->userPaletteTreeChanged().onNotify(this, [this]() {
++            onUserPaletteTreeChanged();
++        });
++    }
+ }
+ 
+ void WebApi::deinit()
+ {
+     if (m_currentProject) {
+-        m_currentProject->saveComplited().resetOnReceive(this);
++        m_currentProject->saveComplited().disconnect(this);
++        m_currentProject = nullptr;
+     }
++    if (paletteProvider()) {
++        paletteProvider()->userPaletteTreeChanged().disconnect(this);
++    }
++    m_trackedCustomPalettes.clear();
++    m_sitePaletteBackups.clear();
++
++    *static_cast<muse::Contextable*>(this) = muse::Contextable(muse::modularity::ContextPtr());
+ }
+ 
+ void WebApi::load(const void* source, unsigned int len)
+@@ -102,6 +183,33 @@ void WebApi::load(const void* source, unsigned int len)
+     dispatcher()->dispatch("file-open", actions::ActionData::make_arg1(QUrl::fromLocalFile(tempFilePath.toQString())));
+ }
+ 
++void WebApi::save()
++{
++    project::INotationProjectPtr project = m_currentProject;
++    bool isSubscribed = (project != nullptr);
++    if (!project) {
++        project = globalContext()->currentProject();
++    }
++
++    if (!project) {
++        LOGW() << "WebApi::save: no current project";
++        return;
++    }
++
++    io::path_t exportPath = "/mu/temp/export.mscz";
++    io::File::remove(exportPath);
++
++    Ret ret = project->save(exportPath, project::SaveMode::SaveCopy);
++    if (!ret) {
++        LOGE() << "WebApi::save: failed to save project, err: " << ret.toString();
++        return;
++    }
++
++    if (!isSubscribed) {
++        onProjectSaved(exportPath, project::SaveMode::SaveCopy);
++    }
++}
++
+ void WebApi::addSoundFont(const std::string& uri)
+ {
+     soundFontController()->addSoundFont(Uri(uri));
+@@ -112,6 +220,235 @@ void WebApi::startAudioProcessing()
+     startAudioController()->startAudioProcessing(IApplication::RunMode::GuiApp);
+ }
+ 
++WebApi::TrackedPalette* WebApi::findTracked(const QString& id, const QString& name, const QString& filename)
++{
++    for (auto& t : m_trackedCustomPalettes) {
++        if ((!id.isEmpty() && t.id == id)
++            || (!filename.isEmpty() && t.filename.compare(filename, Qt::CaseInsensitive) == 0)
++            || (!name.isEmpty() && t.name.compare(name, Qt::CaseInsensitive) == 0)) {
++            return &t;
++        }
++    }
++    return nullptr;
++}
++
++void WebApi::setTheme(bool dark, const char* overridesJson)
++{
++    if (!uiConfiguration()) {
++        return;
++    }
++    const bool hasOverrides = overridesJson && overridesJson[0];
++    if (m_hasCustomTheme || hasOverrides) {
++        uiConfiguration()->resetThemes();
++        m_hasCustomTheme = false;
++    }
++    uiConfiguration()->setCurrentTheme(dark ? muse::ui::DARK_THEME_CODE : muse::ui::LIGHT_THEME_CODE);
++
++    if (!hasOverrides) {
++        return;
++    }
++
++    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray(overridesJson));
++    if (!doc.isObject()) {
++        return;
++    }
++
++    const auto parsed = muse::ui::ThemeConverter::fromMap(doc.object().toVariantMap());
++    for (auto it = parsed.values.cbegin(); it != parsed.values.cend(); ++it) {
++        if (it.key() == muse::ui::ThemeStyleKey::UNKNOWN) {
++            continue;
++        }
++        if (it.key() <= muse::ui::RECORD_COLOR) {
++            const QColor c(it.value().toString());
++            if (c.isValid()) {
++                uiConfiguration()->setCurrentThemeStyleValue(it.key(), muse::Val(c));
++                m_hasCustomTheme = true;
++            }
++        } else {
++            bool ok = false;
++            const double d = it.value().toDouble(&ok);
++            if (ok) {
++                uiConfiguration()->setCurrentThemeStyleValue(it.key(), muse::Val(d));
++                m_hasCustomTheme = true;
++            }
++        }
++    }
++}
++
++int WebApi::loadPalette(const void* source, unsigned int len, const char* filename, bool isSite)
++{
++    if (!source || len == 0 || !paletteProvider()) {
++        return 0;
++    }
++
++    QDir().mkpath("/mu/temp");
++    const QString rawName = filename ? QString::fromUtf8(filename) : QString();
++    const io::path_t tmpPath = "/mu/temp/_pal_import.mpal";
++    ByteArray rawBytes(reinterpret_cast<const char*>(source), len);
++    io::File::remove(tmpPath);
++    if (!io::File::writeFile(tmpPath, rawBytes)) {
++        return 0;
++    }
++
++    mu::palette::PalettePtr pp = std::make_shared<mu::palette::Palette>(iocContext(), mu::palette::Palette::Type::Custom);
++    const bool ok = pp->readFromFile(tmpPath.toQString());
++    io::File::remove(tmpPath);
++    if (!ok || pp->empty()) {
++        return 0;
++    }
++
++    pp->setType(mu::palette::Palette::Type::Custom);
++    pp->setVisible(true);
++    pp->setExpanded(true);
++    const QString safeFilename = sanitizePaletteFilename(rawName, pp->name());
++    if (pp->name().trimmed().isEmpty()) {
++        pp->setName(QFileInfo(safeFilename).completeBaseName());
++    }
++
++    if (isSite) {
++        m_sitePaletteBackups[safeFilename.toLower().toStdString()] = rawBytes;
++    }
++
++    mu::palette::PaletteTreePtr tree = paletteProvider()->userPaletteTree();
++    if (!tree) {
++        return 0;
++    }
++
++    int replaceIdx = -1;
++    for (size_t i = 0; i < tree->palettes.size(); ++i) {
++        const auto& existing = tree->palettes[i];
++        if (!existing || !existing->isCustom()) {
++            continue;
++        }
++        const TrackedPalette* byId = findTracked(existing->id(), QString());
++        if (existing->name().compare(pp->name(), Qt::CaseInsensitive) == 0
++            || (byId && byId->filename.compare(safeFilename, Qt::CaseInsensitive) == 0)) {
++            replaceIdx = static_cast<int>(i);
++            break;
++        }
++    }
++
++    if (replaceIdx >= 0) {
++        tree->palettes[static_cast<size_t>(replaceIdx)] = pp;
++    } else {
++        tree->palettes.insert(tree->palettes.begin(), pp);
++    }
++
++    const ByteArray serialized = serializePaletteToBytes(pp);
++    if (TrackedPalette* tracked = findTracked(QString(), pp->name(), safeFilename)) {
++        tracked->id = pp->id();
++        tracked->name = pp->name();
++        tracked->filename = safeFilename;
++        tracked->lastBytes = serialized;
++    } else {
++        m_trackedCustomPalettes.push_back({ pp->id(), pp->name(), safeFilename, serialized });
++    }
++
++    paletteProvider()->setUserPaletteTree(tree);
++    return pp->cellsCount();
++}
++
++int WebApi::deletePalette(const char* filenameOrName)
++{
++    if (!filenameOrName || !*filenameOrName || !paletteProvider()) {
++        return 0;
++    }
++    mu::palette::PaletteTreePtr tree = paletteProvider()->userPaletteTree();
++    if (!tree) {
++        return 0;
++    }
++
++    const QString needle = QString::fromUtf8(filenameOrName).trimmed();
++    QString matchedFilename;
++    QString matchedId;
++    if (TrackedPalette* t = findTracked(QString(), needle, needle)) {
++        matchedFilename = t->filename;
++        matchedId = t->id;
++    }
++
++    const QString targetFilename = matchedFilename.isEmpty() ? needle : matchedFilename;
++    auto backupIt = m_sitePaletteBackups.find(targetFilename.toLower().toStdString());
++    if (backupIt != m_sitePaletteBackups.end()) {
++        // Restore site backup in-place with a single setUserPaletteTree() call (no spurious onPaletteDeleted).
++        const ByteArray& backupBytes = backupIt->second;
++        return loadPalette(backupBytes.constData(), static_cast<unsigned int>(backupBytes.size()),
++                           targetFilename.toUtf8().constData(), true) > 0 ? 1 : 0;
++    }
++
++    if (!matchedFilename.isEmpty()) {
++        m_trackedCustomPalettes.erase(
++            std::remove_if(m_trackedCustomPalettes.begin(), m_trackedCustomPalettes.end(),
++                           [&](const TrackedPalette& t) { return t.id == matchedId && t.filename == matchedFilename; }),
++            m_trackedCustomPalettes.end());
++    }
++
++    bool removed = false;
++    for (size_t i = 0; i < tree->palettes.size(); ++i) {
++        const auto& p = tree->palettes[i];
++        if (!p || !p->isCustom()) {
++            continue;
++        }
++        if ((!matchedId.isEmpty() && p->id() == matchedId)
++            || p->name().compare(needle, Qt::CaseInsensitive) == 0) {
++            tree->palettes.erase(tree->palettes.begin() + static_cast<ptrdiff_t>(i));
++            removed = true;
++            break;
++        }
++    }
++
++    if (!removed && matchedFilename.isEmpty()) {
++        return 0;
++    }
++
++    paletteProvider()->setUserPaletteTree(tree);
++    return 1;
++}
++
++void WebApi::onUserPaletteTreeChanged()
++{
++    if (!paletteProvider()) {
++        return;
++    }
++    mu::palette::PaletteTreePtr tree = paletteProvider()->userPaletteTree();
++    if (!tree) {
++        return;
++    }
++
++    QSet<QString> presentIds;
++    for (const auto& pp : tree->palettes) {
++        if (!pp || !pp->isCustom()) {
++            continue;
++        }
++        presentIds.insert(pp->id());
++        const ByteArray bytes = serializePaletteToBytes(pp);
++        if (bytes.empty()) {
++            continue;
++        }
++
++        TrackedPalette* tracked = findTracked(pp->id(), pp->name());
++        if (!tracked) {
++            const QString fname = sanitizePaletteFilename(QString(), pp->name());
++            m_trackedCustomPalettes.push_back({ pp->id(), pp->name(), fname, bytes });
++            callJsPaletteChanged(fname.toStdString(), bytes.constData(), bytes.size());
++        } else if (tracked->lastBytes != bytes) {
++            tracked->id = pp->id();
++            tracked->name = pp->name();
++            tracked->lastBytes = bytes;
++            callJsPaletteChanged(tracked->filename.toStdString(), bytes.constData(), bytes.size());
++        }
++    }
++
++    for (auto it = m_trackedCustomPalettes.begin(); it != m_trackedCustomPalettes.end();) {
++        if (!presentIds.contains(it->id)) {
++            const std::string fname = it->filename.toStdString();
++            it = m_trackedCustomPalettes.erase(it);
++            callJsPaletteDeleted(fname);
++        } else {
++            ++it;
++        }
++    }
++}
++
+ void WebApi::onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode)
+ {
+     IF_ASSERT_FAILED(io::File::exists(path)) {
+diff --git a/src/web/appjs/webapi.h b/src/web/appjs/webapi.h
+index e4df15ad..3e74c866 100644
+--- a/src/web/appjs/webapi.h
++++ b/src/web/appjs/webapi.h
+@@ -21,6 +21,10 @@
+  */
+ #pragma once
+ 
++#include <string>
++#include <unordered_map>
++#include <vector>
++#include <QString>
+ #include "global/async/asyncable.h"
+ 
+ #include "global/modularity/ioc.h"
+@@ -29,33 +33,55 @@
+ #include "context/iglobalcontext.h"
+ #include "audio/main/istartaudiocontroller.h"
+ #include "audio/main/isoundfontcontroller.h"
++#include "ui/iuiconfiguration.h"
++#include "palette/internal/ipaletteprovider.h"
+ 
+ namespace mu::appjs {
+-class WebApi : public muse::async::Asyncable
++class WebApi : public muse::Contextable, public muse::async::Asyncable
+ {
+-    inline static muse::GlobalInject<muse::IInteractive> interactive;
+-    inline static muse::GlobalInject<muse::actions::IActionsDispatcher> dispatcher;
+-    inline static muse::GlobalInject<mu::context::IGlobalContext> globalContext;
+-    inline static muse::GlobalInject<muse::audio::IStartAudioController> startAudioController;
+-    inline static muse::GlobalInject<muse::audio::ISoundFontController> soundFontController;
++    muse::ContextInject<muse::IInteractive> interactive = { this };
++    muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher = { this };
++    muse::ContextInject<mu::context::IGlobalContext> globalContext = { this };
++    muse::ContextInject<muse::audio::IStartAudioController> startAudioController = { this };
++    muse::ContextInject<muse::audio::ISoundFontController> soundFontController = { this };
++    muse::ContextInject<mu::palette::IPaletteProvider> paletteProvider = { this };
++    inline static muse::GlobalInject<muse::ui::IUiConfiguration> uiConfiguration;
+ 
+ public:
+ 
+     static WebApi* instance();
+ 
+-    void init();
++    void init(const muse::modularity::ContextPtr& ctx);
+     void deinit();
+ 
+     void load(const void* source, unsigned int len);
++    void save();
+     void addSoundFont(const std::string& uri);
+     void startAudioProcessing();
++    void setTheme(bool dark, const char* overridesJson = nullptr);
++    int loadPalette(const void* source, unsigned int len, const char* filename, bool isSite);
++    int deletePalette(const char* filenameOrName);
+ 
+ private:
+ 
+-    WebApi() = default;
++    WebApi()
++        : muse::Contextable(muse::modularity::ContextPtr()) {}
+ 
+     void onProjectSaved(const muse::io::path_t& path, mu::project::SaveMode mode);
++    void onUserPaletteTreeChanged();
++
++    struct TrackedPalette {
++        QString id;
++        QString name;
++        QString filename;
++        muse::ByteArray lastBytes;
++    };
++
++    TrackedPalette* findTracked(const QString& id, const QString& name, const QString& filename = QString());
+ 
+     project::INotationProjectPtr m_currentProject;
++    std::vector<TrackedPalette> m_trackedCustomPalettes;
++    std::unordered_map<std::string, muse::ByteArray> m_sitePaletteBackups;
++    bool m_hasCustomTheme = false;
+ };
+ }

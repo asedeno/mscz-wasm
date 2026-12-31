@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 diff --git a/src/web/appshell/qml/Main.qml b/src/web/appshell/qml/Main.qml
+index f760f15c..018baadb 100644
 --- a/src/web/appshell/qml/Main.qml
 +++ b/src/web/appshell/qml/Main.qml
-@@ -43,56 +43,40 @@
+@@ -43,56 +43,40 @@ AppWindow {
          }
      }
  
@@ -22,13 +23,12 @@ diff --git a/src/web/appshell/qml/Main.qml b/src/web/appshell/qml/Main.qml
          anchors.left: parent.left
          anchors.right: parent.right
 -        anchors.bottom: parent.bottom
--
--        StyledTabBar {
--            id: bar
 +        height: root.isCompact
 +            ? (Math.max(appMenuBar.height, 32) + Math.max(playbackToolBar.height, 32))
 +            : Math.max(appMenuBar.height, playbackToolBar.height, 36)
-+
+ 
+-        StyledTabBar {
+-            id: bar
 +        AppMenuBar {
 +            id: appMenuBar
 +            anchors.top: parent.top
@@ -84,9 +84,10 @@ diff --git a/src/web/appshell/qml/Main.qml b/src/web/appshell/qml/Main.qml
      }
  }
 diff --git a/src/web/appshell/qml/NotationFrame.qml b/src/web/appshell/qml/NotationFrame.qml
+index f8292219..3640a7d2 100644
 --- a/src/web/appshell/qml/NotationFrame.qml
 +++ b/src/web/appshell/qml/NotationFrame.qml
-@@ -32,25 +32,92 @@
+@@ -32,25 +32,78 @@ import MuseScore.InstrumentsScene 1.0
  import MuseScore.Inspector
  
  Item {
@@ -131,20 +132,6 @@ diff --git a/src/web/appshell/qml/NotationFrame.qml b/src/web/appshell/qml/Notat
      }
  
 -    Item {
-+    NotationView {
-+        id: notationView
-+        name: "MainNotationView"
-+
-+        anchors.top: toolbars.bottom
-+        anchors.left: (!root.isCompact && root.sidebarOpen) ? leftPanel.right : parent.left
-+        anchors.right: parent.right
-+        anchors.bottom: parent.bottom
-+
-+        isNavigatorVisible: false
-+        isBraillePanelVisible: false
-+        isMainView: true
-+    }
-+
 +    Rectangle {
 +        id: drawerScrim
 +        visible: root.isCompact && root.sidebarOpen
@@ -182,34 +169,12 @@ diff --git a/src/web/appshell/qml/NotationFrame.qml b/src/web/appshell/qml/Notat
  
          StyledTabBar {
              id: bar
-@@ -91,18 +158,4 @@
-         }
-     }
+@@ -96,7 +149,7 @@ Item {
+         name: "MainNotationView"
  
--    NotationView {
--        id: notationView
--        name: "MainNotationView"
--
--        anchors.top: toolbars.bottom
+         anchors.top: toolbars.bottom
 -        anchors.left: leftPanel.right
--        anchors.right: parent.right
--        anchors.bottom: parent.bottom
--
--        isNavigatorVisible: false
--        isBraillePanelVisible: false
--        isMainView: true
--    }
--
- }
-diff --git a/src/web/appjs/viewer/viewer.html b/src/web/appjs/viewer/viewer.html
---- a/src/web/appjs/viewer/viewer.html
-+++ b/src/web/appjs/viewer/viewer.html
-@@ -40,7 +40,7 @@
-         padding: 0 4px;
-         cursor: pointer;
-       }
--      #screen { width: 100%; height: calc(100% - 40px); }
-+      #screen { width: 100%; height: 100%; }
-     </style>
-   </head>
-   <body>
++        anchors.left: (!root.isCompact && root.sidebarOpen) ? leftPanel.right : parent.left
+         anchors.right: parent.right
+         anchors.bottom: parent.bottom
+ 

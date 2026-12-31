@@ -1,0 +1,580 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/app/appfactory.cpp b/src/app/appfactory.cpp
+index fc0496ae..76d0b530 100644
+--- a/src/app/appfactory.cpp
++++ b/src/app/appfactory.cpp
+@@ -140,7 +140,11 @@
+ #endif
+ 
+ // Modules
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "web/appshell/appshellmodule.h"
++#else
+ #include "appshell/appshellmodule.h"
++#endif
+ 
+ #ifdef MUSE_MODULE_AUTOBOT
+ #include "autobot/autobotmodule.h"
+diff --git a/src/app/internal/guiapp.cpp b/src/app/internal/guiapp.cpp
+index a16388a7..15720e49 100644
+--- a/src/app/internal/guiapp.cpp
++++ b/src/app/internal/guiapp.cpp
+@@ -369,7 +369,11 @@ muse::modularity::ContextPtr GuiApp::setupNewContext()
+ 
+     QQmlApplicationEngine* engine = muse::modularity::globalIoc()->resolve<muse::ui::IUiEngine>("app")->qmlAppEngine();
+ 
++#if defined(Q_OS_WASM)
++    QString path = QString(":/qml/Main.qml");
++#else
+     QString path = QString(":/qt/qml/MuseScore/AppShell/platform/%1/Main.qml").arg(platform);
++#endif
+     QQmlComponent component = QQmlComponent(engine, path);
+     if (!component.isReady()) {
+         LOGE() << "Failed to load main qml file, err: " << component.errorString();
+@@ -404,7 +408,9 @@ muse::modularity::ContextPtr GuiApp::setupNewContext()
+     // https://github.com/musescore/MuseScore/issues/29630
+     // Transparency will be removed after the page loads.
+     m_window = dynamic_cast<QQuickWindow*>(obj);
++#ifndef Q_OS_WASM
+     m_window->setOpacity(0.01);
++#endif
+     m_window->setVisible(true);
+ 
+     startupScenario()->runAfterSplashScreen();
+diff --git a/src/app/internal/guiapp.h b/src/app/internal/guiapp.h
+index 689e8026..8b48d179 100644
+--- a/src/app/internal/guiapp.h
++++ b/src/app/internal/guiapp.h
+@@ -12,8 +12,13 @@
+ 
+ #include "modularity/ioc.h"
+ #include "multiwindows/imultiwindowsprovider.h"
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "web/appshell/iappshellconfiguration.h"
++#include "web/appshell/internal/istartupscenario.h"
++#else
+ #include "appshell/iappshellconfiguration.h"
+ #include "appshell/internal/istartupscenario.h"
++#endif
+ #include "importexport/guitarpro/iguitarproconfiguration.h"
+ 
+ class QQuickWindow;
+diff --git a/src/engraving/api/v1/util.cpp b/src/engraving/api/v1/util.cpp
+index a1135ad8..631ff9f1 100644
+--- a/src/engraving/api/v1/util.cpp
++++ b/src/engraving/api/v1/util.cpp
+@@ -272,15 +272,24 @@ int FileIO::modifiedTime()
+ 
+ void MsProcess::start(const QString& command)
+ {
++#ifdef Q_OS_WASM
++    Q_UNUSED(command);
++#else
+     QT_WARNING_PUSH;
+     QT_WARNING_DISABLE_DEPRECATED;
+     DEPRECATED_USE("startWithArgs(program, [arg1, arg2, ...])");
+     QProcess::start(command);
+     QT_WARNING_POP;
++#endif
+ }
+ 
+ void MsProcess::startWithArgs(const QString& program, const QStringList& args)
+ {
++#ifdef Q_OS_WASM
++    Q_UNUSED(program);
++    Q_UNUSED(args);
++#else
+     QProcess::start(program, args, ReadWrite);
++#endif
+ }
+ }
+diff --git a/src/engraving/api/v1/util.h b/src/engraving/api/v1/util.h
+index 982d3d61..4a150bc9 100644
+--- a/src/engraving/api/v1/util.h
++++ b/src/engraving/api/v1/util.h
+@@ -124,6 +124,22 @@ private:
+ ///   plugin to be platform dependant. \since MuseScore 3.2
+ //---------------------------------------------------------
+ 
++#ifdef Q_OS_WASM
++class MsProcess : public QObject
++{
++    Q_OBJECT
++
++public:
++    MsProcess(QObject* parent = 0)
++        : QObject(parent) {}
++
++public slots:
++    Q_INVOKABLE void start(const QString& command);
++    Q_INVOKABLE void startWithArgs(const QString& program, const QStringList& args);
++    Q_INVOKABLE bool waitForFinished(int msecs = 30000) { Q_UNUSED(msecs); return false; }
++    Q_INVOKABLE QByteArray readAllStandardOutput() { return QByteArray(); }
++};
++#else
+ class MsProcess : public QProcess
+ {
+     Q_OBJECT
+@@ -147,4 +163,5 @@ public slots:
+     /// --
+     Q_INVOKABLE QByteArray readAllStandardOutput() { return QProcess::readAllStandardOutput(); }
+ };
++#endif
+ }
+diff --git a/src/framework/audio/driver/platform/web/webaudiodriver.cpp b/src/framework/audio/driver/platform/web/webaudiodriver.cpp
+index be6fc8db..0964caa3 100644
+--- a/src/framework/audio/driver/platform/web/webaudiodriver.cpp
++++ b/src/framework/audio/driver/platform/web/webaudiodriver.cpp
+@@ -37,6 +37,11 @@ std::string WebAudioDriver::name() const
+     return "web";
+ }
+ 
++AudioDeviceID WebAudioDriver::defaultDevice() const
++{
++    return outputDevice();
++}
++
+ bool WebAudioDriver::open(const Spec& spec, Spec* activeSpec)
+ {
+     LOGI() << "try open driver";
+@@ -118,16 +123,16 @@ async::Notification WebAudioDriver::outputDeviceSampleRateChanged() const
+     return n;
+ }
+ 
+-std::vector<unsigned int> WebAudioDriver::availableOutputDeviceBufferSizes() const
++std::vector<samples_t> WebAudioDriver::availableOutputDeviceBufferSizes() const
+ {
+-    std::vector<unsigned int> sizes;
++    std::vector<samples_t> sizes;
+     sizes.push_back(m_activeSpec.output.samplesPerChannel);
+     return sizes;
+ }
+ 
+-std::vector<unsigned int> WebAudioDriver::availableOutputDeviceSampleRates() const
++std::vector<sample_rate_t> WebAudioDriver::availableOutputDeviceSampleRates() const
+ {
+-    std::vector<unsigned int> sizes;
++    std::vector<sample_rate_t> sizes;
+     sizes.push_back(m_activeSpec.output.sampleRate);
+     return sizes;
+ }
+diff --git a/src/framework/audio/driver/platform/web/webaudiodriver.h b/src/framework/audio/driver/platform/web/webaudiodriver.h
+index e05cfa22..f6972fff 100644
+--- a/src/framework/audio/driver/platform/web/webaudiodriver.h
++++ b/src/framework/audio/driver/platform/web/webaudiodriver.h
+@@ -35,6 +35,7 @@ public:
+     void init() override;
+ 
+     std::string name() const override;
++    AudioDeviceID defaultDevice() const override;
+     bool open(const Spec& spec, Spec* activeSpec) override;
+     void close() override;
+     bool isOpened() const override;
+@@ -42,23 +43,23 @@ public:
+     const Spec& activeSpec() const override;
+     async::Channel<Spec> activeSpecChanged() const override;
+ 
+-    bool setOutputDeviceBufferSize(unsigned int bufferSize) override;
+-    async::Notification outputDeviceBufferSizeChanged() const override;
+-    bool setOutputDeviceSampleRate(unsigned int sampleRate) override;
+-    async::Notification outputDeviceSampleRateChanged() const override;
+-    std::vector<unsigned int> availableOutputDeviceBufferSizes() const override;
+-    std::vector<unsigned int> availableOutputDeviceSampleRates() const override;
++    bool setOutputDeviceBufferSize(unsigned int bufferSize);
++    async::Notification outputDeviceBufferSizeChanged() const;
++    bool setOutputDeviceSampleRate(unsigned int sampleRate);
++    async::Notification outputDeviceSampleRateChanged() const;
++    std::vector<samples_t> availableOutputDeviceBufferSizes() const override;
++    std::vector<sample_rate_t> availableOutputDeviceSampleRates() const override;
+ 
+-    AudioDeviceID outputDevice() const override;
+-    bool selectOutputDevice(const AudioDeviceID& id) override;
+-    bool resetToDefaultOutputDevice() override;
+-    async::Notification outputDeviceChanged() const override;
++    AudioDeviceID outputDevice() const;
++    bool selectOutputDevice(const AudioDeviceID& id);
++    bool resetToDefaultOutputDevice();
++    async::Notification outputDeviceChanged() const;
+ 
+     AudioDeviceList availableOutputDevices() const override;
+     async::Notification availableOutputDevicesChanged() const override;
+ 
+-    void resume() override;
+-    void suspend() override;
++    void resume();
++    void suspend();
+ 
+ private:
+ 
+diff --git a/src/framework/audio/main/audiomodule.cpp b/src/framework/audio/main/audiomodule.cpp
+index 3469ed4f..17bfa285 100644
+--- a/src/framework/audio/main/audiomodule.cpp
++++ b/src/framework/audio/main/audiomodule.cpp
+@@ -71,7 +71,7 @@ void AudioModule::registerExports()
+ 
+ #ifdef Q_OS_WASM
+     m_rpcChannel = std::make_shared<rpc::WebRpcChannel>();
+-    m_soundFontController = std::make_shared<WebSoundFontController>();
++    m_soundFontController = std::make_shared<WebSoundFontController>(iocContext());
+ #else
+     m_rpcChannel = std::make_shared<rpc::GeneralRpcChannel>();
+     m_soundFontController = std::make_shared<GeneralSoundFontController>(iocContext());
+diff --git a/src/framework/audio/main/platform/web/websoundfontcontroller.h b/src/framework/audio/main/platform/web/websoundfontcontroller.h
+index 6a90a080..a969e9c7 100644
+--- a/src/framework/audio/main/platform/web/websoundfontcontroller.h
++++ b/src/framework/audio/main/platform/web/websoundfontcontroller.h
+@@ -29,12 +29,13 @@
+ #include "audio/common/rpc/irpcchannel.h"
+ 
+ namespace muse::audio {
+-class WebSoundFontController : public ISoundFontController, public async::Asyncable
++class WebSoundFontController : public ISoundFontController, public Contextable, public async::Asyncable
+ {
+-    ContextInject<rpc::IRpcChannel> channel;
++    ContextInject<rpc::IRpcChannel> channel = { this };
+ 
+ public:
+-    WebSoundFontController() = default;
++    WebSoundFontController(const modularity::ContextPtr& iocCtx)
++        : Contextable(iocCtx) {}
+ 
+     void loadSoundFonts() override;
+ 
+diff --git a/src/framework/global/internal/platform/web/webinteractive.cpp b/src/framework/global/internal/platform/web/webinteractive.cpp
+index 327c37de..450817b6 100644
+--- a/src/framework/global/internal/platform/web/webinteractive.cpp
++++ b/src/framework/global/internal/platform/web/webinteractive.cpp
+@@ -309,19 +309,24 @@ void WebInteractive::raise(const UriQuery& uri)
+     m_origin->raise(uri);
+ }
+ 
+-void WebInteractive::close(const UriQuery& uri)
++async::Promise<Ret> WebInteractive::close(const UriQuery& uri)
+ {
+-    m_origin->close(uri);
++    return m_origin->close(uri);
+ }
+ 
+-void WebInteractive::close(const Uri& uri)
++async::Promise<Ret> WebInteractive::close(const Uri& uri)
+ {
+-    m_origin->close(uri);
++    return m_origin->close(uri);
+ }
+ 
+-void WebInteractive::closeAllDialogs()
++Ret WebInteractive::closeSync(const UriQuery& uri)
+ {
+-    m_origin->closeAllDialogs();
++    return m_origin->closeSync(uri);
++}
++
++Ret WebInteractive::closeAllDialogsSync()
++{
++    return m_origin->closeAllDialogsSync();
+ }
+ 
+ ValCh<Uri> WebInteractive::currentUri() const
+diff --git a/src/framework/global/internal/platform/web/webinteractive.h b/src/framework/global/internal/platform/web/webinteractive.h
+index 32711abb..3f38314d 100644
+--- a/src/framework/global/internal/platform/web/webinteractive.h
++++ b/src/framework/global/internal/platform/web/webinteractive.h
+@@ -96,9 +96,10 @@ public:
+ 
+     void raise(const muse::UriQuery& uri) override;
+ 
+-    void close(const muse::UriQuery& uri) override;
+-    void close(const muse::Uri& uri) override;
+-    void closeAllDialogs() override;
++    muse::async::Promise<muse::Ret> close(const muse::UriQuery& uri) override;
++    muse::async::Promise<muse::Ret> close(const muse::Uri& uri) override;
++    muse::Ret closeSync(const muse::UriQuery& uri) override;
++    muse::Ret closeAllDialogsSync() override;
+ 
+     muse::ValCh<muse::Uri> currentUri() const override;
+     muse::RetVal<bool> isCurrentUriDialog() const override;
+diff --git a/src/project/internal/convertfiletoscoreservice.cpp b/src/project/internal/convertfiletoscoreservice.cpp
+index 8b584418..c43ad63b 100644
+--- a/src/project/internal/convertfiletoscoreservice.cpp
++++ b/src/project/internal/convertfiletoscoreservice.cpp
+@@ -138,13 +138,15 @@ void ConvertFileToScoreService::init()
+     m_config.audio2score.link.allowedSources = LinkSource::YouTube | LinkSource::AudioCom;
+ 
+     //! NOTE: prefetch and cache convert config
+-    museScoreComService()->convert()->fetchConfig().onResolve(this, [this](const RetVal<ConvertConfig>& config) {
+-        if (!config.ret) {
+-            LOGE() << "Could not prefetch convert config: " << config.ret.toString();
+-        } else {
+-            m_config = config.val;
+-        }
+-    });
++    if (museScoreComService() && museScoreComService()->convert()) {
++        museScoreComService()->convert()->fetchConfig().onResolve(this, [this](const RetVal<ConvertConfig>& config) {
++            if (!config.ret) {
++                LOGE() << "Could not prefetch convert config: " << config.ret.toString();
++            } else {
++                m_config = config.val;
++            }
++        });
++    }
+ 
+     multiwindowsProvider()->resourceChanged().onReceive(this, [this](const std::string& resourceName) {
+         if (resourceName == WATCHED_CONVERTS_RESOURCE_NAME && !m_isSaving) {
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+index 4eb13888..e10486be 100644
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -20,6 +20,9 @@
+  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "projectactionscontroller.h"
++#ifdef Q_OS_WASM
++#include <emscripten.h>
++#endif
+ 
+ #include <QBuffer>
+ #include <QEventLoop>
+@@ -693,6 +696,17 @@ void ProjectActionsController::newProject()
+     };
+ 
+     if (globalContext()->currentProject()) {
++#ifdef Q_OS_WASM
++        const int confirmed = EM_ASM_INT({
++            return (typeof window !== 'undefined' && typeof window.confirm === 'function')
++                ? (window.confirm("Close the current score and create a new one? Unsaved changes will be lost.") ? 1 : 0)
++                : 1;
++        });
++        if (!confirmed) {
++            return;
++        }
++        globalContext()->setCurrentProject(nullptr);
++#else
+         if (multiwindowsProvider()->isHasWindowWithoutProject()) {
+             multiwindowsProvider()->activateWindowWithoutProject({ "file-new" });
+             return;
+@@ -701,6 +715,7 @@ void ProjectActionsController::newProject()
+         args << "--session-type" << "start-with-new";
+         multiwindowsProvider()->openNewWindow(args);
+         return;
++#endif
+     }
+ 
+     auto promise = interactive()->open(NEW_SCORE_URI);
+@@ -826,6 +841,16 @@ bool ProjectActionsController::saveProject(SaveMode saveMode, SaveLocationType s
+ 
+     INotationProjectPtr project = currentNotationProject();
+ 
++#ifdef Q_OS_WASM
++    if (saveMode == SaveMode::Save) {
++        muse::io::path_t webPath = project->path();
++        if (webPath.empty() || project->isNewlyCreated()) {
++            webPath = "/mu/temp/current.mscz";
++        }
++        return saveProjectAt(SaveLocation(SaveLocationType::Local, webPath), saveMode, force);
++    }
++#endif
++
+     const bool isExistingSave = saveMode == SaveMode::Save && !project->isNewlyCreated();
+     const bool wantNewCloudSave = saveLocationType == SaveLocationType::Cloud && !project->isCloudProject();
+     if (isExistingSave && !wantNewCloudSave) {
+diff --git a/src/web/appshell/CMakeLists.txt b/src/web/appshell/CMakeLists.txt
+index 94d35b84..8b9b30c1 100644
+--- a/src/web/appshell/CMakeLists.txt
++++ b/src/web/appshell/CMakeLists.txt
+@@ -18,42 +18,38 @@
+ # You should have received a copy of the GNU General Public License
+ # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ 
+-declare_module(appshell)
++muse_create_module(appshell)
+ 
+-set(MODULE_QRC appshell.qrc)
+-set(MODULE_QML_IMPORT ${CMAKE_CURRENT_LIST_DIR}/qml)
++set_target_properties(appshell PROPERTIES AUTORCC ON)
+ 
+-set(MODULE_SRC
+-    ${CMAKE_CURRENT_LIST_DIR}/appshellmodule.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/appshellmodule.h
+-    ${CMAKE_CURRENT_LIST_DIR}/iappshellconfiguration.h
+-    ${CMAKE_CURRENT_LIST_DIR}/appshelltypes.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationuiactions.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationuiactions.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/appshellconfiguration.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/appshellconfiguration.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationactioncontroller.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/applicationactioncontroller.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/istartupscenario.h
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/startupscenario.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/internal/startupscenario.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/appmenumodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/appmenumodel.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationpagemodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationpagemodel.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationstatusbarmodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/notationstatusbarmodel.h
+-    ${CMAKE_CURRENT_LIST_DIR}/view/navigableappmenumodel.cpp
+-    ${CMAKE_CURRENT_LIST_DIR}/view/navigableappmenumodel.h
+-    )
++target_sources(appshell PRIVATE
++    appshell.qrc
++    appshellmodule.cpp
++    appshellmodule.h
++    iappshellconfiguration.h
++    appshelltypes.h
++    internal/applicationuiactions.cpp
++    internal/applicationuiactions.h
++    internal/appshellconfiguration.cpp
++    internal/appshellconfiguration.h
++    internal/applicationactioncontroller.cpp
++    internal/applicationactioncontroller.h
++    internal/istartupscenario.h
++    internal/startupscenario.cpp
++    internal/startupscenario.h
++    view/appmenumodel.cpp
++    view/appmenumodel.h
++    view/notationstatusbarmodel.cpp
++    view/notationstatusbarmodel.h
++    view/navigableappmenumodel.cpp
++    view/navigableappmenumodel.h
++)
+ 
+-set(MODULE_LINK
++find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
++
++target_link_libraries(appshell PRIVATE
+     muse::ui
+     muse::uicomponents
+     Qt::Quick
+-    )
+-
+-# we use QKeyMapper to fix https://github.com/musescore/MuseScore/issues/10181
+-set(MODULE_INCLUDE_PRIVATE ${Qt6Gui_PRIVATE_INCLUDE_DIRS} )
+-
+-setup_module()
++    Qt6::GuiPrivate
++)
+diff --git a/src/web/appshell/appshellmodule.cpp b/src/web/appshell/appshellmodule.cpp
+index ea284554..3826809e 100644
+--- a/src/web/appshell/appshellmodule.cpp
++++ b/src/web/appshell/appshellmodule.cpp
+@@ -35,7 +35,6 @@
+ #include "internal/applicationactioncontroller.h"
+ #include "internal/startupscenario.h"
+ 
+-#include "view/notationpagemodel.h"
+ #include "view/notationstatusbarmodel.h"
+ #include "view/navigableappmenumodel.h"
+ 
+@@ -87,7 +86,6 @@ void AppShellModule::registerResources()
+ void AppShellModule::registerUiTypes()
+ {
+     qmlRegisterType<NavigableAppMenuModel>("MuseScore.AppShell", 1, 0, "AppMenuModel");
+-    qmlRegisterType<NotationPageModel>("MuseScore.AppShell", 1, 0, "NotationPageModel");
+     qmlRegisterType<NotationStatusBarModel>("MuseScore.AppShell", 1, 0, "NotationStatusBarModel");
+ }
+ 
+diff --git a/src/web/appshell/internal/istartupscenario.h b/src/web/appshell/internal/istartupscenario.h
+index aac01ae2..62b990e0 100644
+--- a/src/web/appshell/internal/istartupscenario.h
++++ b/src/web/appshell/internal/istartupscenario.h
+@@ -43,7 +43,7 @@ public:
+     virtual const project::ProjectFile& startupScoreFile() const = 0;
+     virtual void setStartupScoreFile(const std::optional<project::ProjectFile>& file) = 0;
+ 
+-    virtual muse::async::Promise<muse::Ret> runOnSplashScreen() = 0;
++    virtual void runOnSplashScreen() = 0;
+     virtual void runAfterSplashScreen() = 0;
+     virtual bool startupCompleted() const = 0;
+ };
+diff --git a/src/web/appshell/internal/startupscenario.cpp b/src/web/appshell/internal/startupscenario.cpp
+index 7c7cf0eb..84ac189d 100644
+--- a/src/web/appshell/internal/startupscenario.cpp
++++ b/src/web/appshell/internal/startupscenario.cpp
+@@ -47,11 +47,8 @@ void StartupScenario::setStartupScoreFile(const std::optional<project::ProjectFi
+     NOT_IMPLEMENTED;
+ }
+ 
+-muse::async::Promise<Ret> StartupScenario::runOnSplashScreen()
++void StartupScenario::runOnSplashScreen()
+ {
+-    return async::make_promise<Ret>([](auto resolve) {
+-        return resolve(muse::make_ok());
+-    });
+ }
+ 
+ void StartupScenario::runAfterSplashScreen()
+diff --git a/src/web/appshell/internal/startupscenario.h b/src/web/appshell/internal/startupscenario.h
+index 2c261519..3e289770 100644
+--- a/src/web/appshell/internal/startupscenario.h
++++ b/src/web/appshell/internal/startupscenario.h
+@@ -42,7 +42,7 @@ public:
+     const project::ProjectFile& startupScoreFile() const override;
+     void setStartupScoreFile(const std::optional<project::ProjectFile>& file) override;
+ 
+-    muse::async::Promise<muse::Ret> runOnSplashScreen() override;
++    void runOnSplashScreen() override;
+     void runAfterSplashScreen() override;
+     bool startupCompleted() const override;
+ 
+diff --git a/src/web/appshell/qml/AppMenuBar.qml b/src/web/appshell/qml/AppMenuBar.qml
+index e645af27..f1379ebe 100644
+--- a/src/web/appshell/qml/AppMenuBar.qml
++++ b/src/web/appshell/qml/AppMenuBar.qml
+@@ -115,7 +115,9 @@ ListView {
+     delegate: FlatButton {
+         id: radioButtonDelegate
+ 
+-        property var item: model ? model.itemRole : null
++        required property var item
++        required property int index
++
+         property string menuId: Boolean(item) ? item.id : ""
+         property string title: Boolean(item) ? item.title : ""
+         property string titleWithMnemonicUnderline: Boolean(item) ? item.titleWithMnemonicUnderline : ""
+diff --git a/src/web/appshell/view/appmenumodel.cpp b/src/web/appshell/view/appmenumodel.cpp
+index 96a438f8..98fce1ea 100644
+--- a/src/web/appshell/view/appmenumodel.cpp
++++ b/src/web/appshell/view/appmenumodel.cpp
+@@ -62,10 +62,6 @@ void AppMenuModel::load()
+         makeToolsMenu()
+     };
+ 
+-    if (globalConfiguration()->devModeEnabled()) {
+-        items << makeDiagnosticsMenu();
+-    }
+-
+     setItems(items);
+ 
+     setupConnections();
+@@ -114,7 +110,12 @@ MenuItem* AppMenuModel::makeMenuItem(const ActionCode& actionCode, MenuItemRole
+ muse::uicomponents::MenuItem* AppMenuModel::makeFileMenu()
+ {
+     MenuItemList fileItems {
+-        makeMenuItem("file-save")
++        makeMenuItem("file-new"),
++        makeMenuItem("file-open"),
++        makeSeparator(),
++        makeMenuItem("file-save"),
++        makeSeparator(),
++        makeMenuItem("parts")
+     };
+ 
+     return makeMenu(TranslatableString("appshell/menu/file", "&File"), fileItems, "menu-file");
+@@ -125,7 +126,6 @@ MenuItem* AppMenuModel::makeEditMenu()
+     MenuItemList editItems {
+         makeMenuItem("action://notation/undo"),
+         makeMenuItem("action://notation/redo"),
+-        makeMenuItem(TOGGLE_UNDO_HISTORY_PANEL_CODE),
+         makeSeparator(),
+         makeMenuItem("action://notation/cut"),
+         makeMenuItem("action://notation/copy"),
+@@ -234,6 +234,9 @@ MenuItem* AppMenuModel::makeFormatMenu()
+         makeMenuItem("reset-beammode"),
+         makeMenuItem("reset"),
+         makeMenuItem("reset-to-default-layout"),
++        makeSeparator(),
++        makeMenuItem("load-style"),
++        makeMenuItem("save-style")
+     };
+ 
+     return makeMenu(TranslatableString("appshell/menu/format", "F&ormat"), formatItems, "menu-format");

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 diff --git a/src/framework/audio/common/audiotypes.h b/src/framework/audio/common/audiotypes.h
-index 1ba7d7724b..d286a27a0c 100644
+index 1ba7d772..d286a27a 100644
 --- a/src/framework/audio/common/audiotypes.h
 +++ b/src/framework/audio/common/audiotypes.h
 @@ -182,12 +182,12 @@ enum class AudioResourceType {
@@ -23,7 +23,7 @@ index 1ba7d7724b..d286a27a0c 100644
  
  struct AudioResourceMeta {
 diff --git a/src/framework/audio/common/workmode.cpp b/src/framework/audio/common/workmode.cpp
-index 12af9a8030..aef2a2b9b9 100644
+index 12af9a80..aef2a2b9 100644
 --- a/src/framework/audio/common/workmode.cpp
 +++ b/src/framework/audio/common/workmode.cpp
 @@ -22,7 +22,9 @@
@@ -70,7 +70,7 @@ index 12af9a8030..aef2a2b9b9 100644
  }
  
 diff --git a/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h b/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h
-index f228a29c87..c668bf73c0 100644
+index f228a29c..c668bf73 100644
 --- a/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h
 +++ b/src/framework/audio/engine/internal/synthesizers/soundfontrepository.h
 @@ -23,9 +23,10 @@
@@ -86,7 +86,7 @@ index f228a29c87..c668bf73c0 100644
  public:
      void loadSoundFonts(const std::vector<SoundFontUri>& uris) override;
 diff --git a/src/framework/audio/engine/platform/general/generalaudioworker.cpp b/src/framework/audio/engine/platform/general/generalaudioworker.cpp
-index a2f38a94eb..5fd71d2b1e 100644
+index a2f38a94..5fd71d2b 100644
 --- a/src/framework/audio/engine/platform/general/generalaudioworker.cpp
 +++ b/src/framework/audio/engine/platform/general/generalaudioworker.cpp
 @@ -57,9 +57,11 @@ void GeneralAudioWorker::run(Callback callback)
@@ -102,7 +102,7 @@ index a2f38a94eb..5fd71d2b1e 100644
  
  void GeneralAudioWorker::setInterval(const msecs_t interval)
 diff --git a/src/web/audioengine/CMakeLists.txt b/src/web/audioengine/CMakeLists.txt
-index 6a32d6ce1c..1dd68d791b 100644
+index 6a32d6ce..1dd68d79 100644
 --- a/src/web/audioengine/CMakeLists.txt
 +++ b/src/web/audioengine/CMakeLists.txt
 @@ -49,6 +49,7 @@ set(CMAKE_MODULE_PATH
@@ -163,7 +163,7 @@ index 6a32d6ce1c..1dd68d791b 100644
  
  if (MUSE_MODULE_AUDIO_WORKER)
 diff --git a/src/web/audioengine/webaudioengine.cpp b/src/web/audioengine/webaudioengine.cpp
-index b26af415e9..92010bd960 100644
+index b26af415..92010bd9 100644
 --- a/src/web/audioengine/webaudioengine.cpp
 +++ b/src/web/audioengine/webaudioengine.cpp
 @@ -24,6 +24,7 @@

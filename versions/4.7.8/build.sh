@@ -11,6 +11,9 @@ SRC_DIR="${SRC_DIR:-${BUILD_DIR}/src}"
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}}"
 PATCH_DIR="${PATCH_DIR:-${WORK_DIR}/patches}"
 QHEADLESS_DIR="${QHEADLESS_DIR:-${WORK_DIR}/../../shared/qheadless}"
+MS4_SHARED_DIR="${MS4_SHARED_DIR:-${WORK_DIR}/../../shared/ms4-wasm}"
+WASM_SHARE_QRC_IN="${WASM_SHARE_QRC_IN:-${WORK_DIR}/cli/wasm_share.qrc.in}"
+WEB_OVERLAY_DIR="${WEB_OVERLAY_DIR:-${WORK_DIR}/web}"
 OUT_CLI_DIR="${OUT_CLI_DIR:-${BUILD_DIR}/out-cli}"
 OUT_WEB_DIR="${OUT_WEB_DIR:-${BUILD_DIR}/out-web}"
 BUILD_CLI="${BUILD_CLI:-1}"
@@ -120,6 +123,8 @@ if [ "${BUILD_CLI}" = "1" ]; then
         -DMUSE_APP_BUILD_MODE="release" \
         -DMUSESCORE_REVISION="v4.7.8" \
         -DQHEADLESS_DIR="${QHEADLESS_DIR}" \
+        -DMS4_SHARED_DIR="${MS4_SHARED_DIR}" \
+        -DWASM_SHARE_QRC_IN="${WASM_SHARE_QRC_IN}" \
         -DMUSE_COMPILE_USE_CCACHE=ON \
         -DMUSE_COMPILE_USE_UNITY=ON
 
@@ -154,6 +159,8 @@ if [ "${BUILD_WEB}" = "1" ]; then
     MUSESCORE_REVISION="v4.7.8" \
     MUSESCORE_DOWNLOAD_SOUNDFONT="ON" \
     MUSESCORE_RUN_LRELEASE="OFF" \
+    MS4_SHARED_DIR="${MS4_SHARED_DIR}" \
+    WASM_SHARE_QRC_IN="${WASM_SHARE_QRC_IN}" \
     bash ./ninja_build.sh -t release -j "${JOBS}"
 
     echo "=== BUILD MuseAudio ==="
@@ -174,6 +181,9 @@ if [ "${BUILD_WEB}" = "1" ]; then
     rm -rf "${OUT_WEB_DIR}"
     mkdir -p "${OUT_WEB_DIR}"
     cp -a "${SRC_DIR}/build.artifacts/." "${OUT_WEB_DIR}/"
+    if [ -d "${WEB_OVERLAY_DIR}" ]; then
+        cp -a "${WEB_OVERLAY_DIR}/." "${OUT_WEB_DIR}/"
+    fi
     rm -f "${OUT_WEB_DIR}/mscore-cli.js" "${OUT_WEB_DIR}/mscore-cli.wasm"
     if [ -f "${WORK_DIR}/notices/generate_notices.py" ]; then
         python3 "${WORK_DIR}/notices/generate_notices.py" "${SRC_DIR}" "${WORK_DIR}" "${OUT_WEB_DIR}"

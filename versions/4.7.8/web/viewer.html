@@ -1,0 +1,156 @@
+<!--
+Copyright (C) 2024 The Qt Company Ltd.
+SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
+-->
+<!doctype html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, height=device-height, user-scalable=0"/>
+    <title>MuseScoreStudio</title>
+    <style>
+      html, body { padding: 0; margin: 0; overflow: hidden; height: 100%; }
+      #spinner { display: flex; justify-content: center; align-items: center; height: 100vh; }
+      #screen { width: 100%; height: 100%; }
+    </style>
+  </head>
+  <body>
+    <figure id="spinner">
+      <center style="margin-top:1.5em; line-height:150%">
+        <strong>MuseScoreStudio</strong>
+        <div id="status"></div>
+        <noscript>JavaScript is disabled. Please enable JavaScript to use this application.</noscript>
+      </center>
+    </figure>
+
+    <div id="screen"></div>
+
+    <script type="module">
+      import createMuApi from "./distr/muapi.js";
+
+      const spinner = document.querySelector('#spinner');
+      const screen = document.querySelector('#screen');
+      const status = document.querySelector('#status');
+
+      const showUi = (ui) => {
+        spinner.style.display = 'none';
+        screen.style.display = 'none';
+        ui.style.display = 'block';
+      };
+
+      try {
+        showUi(spinner);
+        status.innerHTML = 'Loading...';
+
+        const params = new URLSearchParams(window.location.search);
+        const rawAssets = params.get('assets') || '';
+        const assetsBase = rawAssets ? (rawAssets.endsWith('/') ? rawAssets : rawAssets + '/') : '';
+        const assetVer = params.get('v') || params.get('cb') || '';
+        const verQs = assetVer ? `?v=${encodeURIComponent(assetVer)}` : '';
+        const resolveAsset = (rel, withVer = true) =>
+          (assetsBase || './') + rel.replace(/^\.?\//, '') + (withVer ? verQs : '');
+
+        const soundFontUrl = new URL(resolveAsset('sound/MS%20Basic.sf3'), window.location.href).toString();
+        const museAudioUrl = resolveAsset('MuseAudio.js', false);
+
+        // Warm browser HTTP cache for audio worklet and SoundFont in parallel with MuseScoreStudio.wasm.
+        for (const url of [soundFontUrl, museAudioUrl]) {
+          fetch(url, assetsBase ? { mode: 'cors' } : undefined)
+            .then((r) => (r.ok ? r.arrayBuffer() : null))
+            .catch(() => {});
+        }
+
+        // Prefetch site-provided ?palette= .mpal files in parallel with Wasm boot.
+        const sitePalettesPromise = Promise.all(
+          params.getAll('palette').filter(Boolean).map((pUrl) => {
+            const rawName = decodeURIComponent(String(pUrl).split('?')[0].split('#')[0].split('/').pop() || 'custom.mpal');
+            return fetch(pUrl)
+              .then((r) => (r.ok ? r.arrayBuffer() : null))
+              .then((buf) => (buf ? { filename: rawName, bytes: new Uint8Array(buf) } : null))
+              .catch(() => null);
+          })
+        );
+
+        let pendingTheme = null;
+        window.addEventListener('message', (ev) => {
+          const msg = ev.data;
+          if (!msg || msg.type !== 'mscz:setTheme' || (msg.theme !== 'dark' && msg.theme !== 'light')) return;
+          if (window.muapi) {
+            window.muapi.setTheme(msg.theme, msg.custom || null);
+          } else {
+            pendingTheme = { theme: msg.theme, custom: msg.custom || null };
+          }
+        });
+
+        if (typeof window.MuseScoreStudio_entry !== 'function') {
+          await new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            if (assetsBase) s.crossOrigin = 'anonymous';
+            s.src = resolveAsset('MuseScoreStudio.js');
+            s.onload = resolve;
+            s.onerror = () => reject(new Error('Failed to load ' + s.src));
+            document.body.appendChild(s);
+          });
+        }
+
+        window.muapi = await createMuApi({
+          screen,
+          soundFont: soundFontUrl,
+          museAudioUrl,
+          locateFile: (path, prefix) =>
+            (assetsBase || prefix || '') + path.replace(/^\.?\//, '') + verQs,
+          onLoaded: () => showUi(screen),
+          onExit(exitData) {
+            status.innerHTML = 'Application exit'
+              + (exitData.code !== undefined ? ` with code ${exitData.code}` : '')
+              + (exitData.text !== undefined ? ` (${exitData.text})` : '');
+            showUi(spinner);
+          },
+          onProjectSaved(data) {
+            if (window.parent === window) {
+              const blob = new Blob([data], { type: 'application/x-musescore' });
+              const a = document.createElement('a');
+              a.href = URL.createObjectURL(blob);
+              a.download = 'score.mscz';
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            }
+          }
+        });
+
+        let audioStarted = false;
+        document.addEventListener('pointerdown', (e) => {
+          if (!audioStarted) {
+            audioStarted = true;
+            window.muapi.startAudioProcessing();
+          }
+          if (!screen.contains(e.target)) return;
+          window.focus();
+          const canvas = (e.target && e.target.closest && e.target.closest('canvas')) || screen.querySelector('canvas');
+          if (canvas) {
+            if (canvas.tabIndex < 0) canvas.tabIndex = 0;
+            canvas.focus({ preventScroll: true });
+          }
+        }, { capture: true });
+
+        const initialTheme = (pendingTheme && pendingTheme.theme) || params.get('theme');
+        const initialCustom = (pendingTheme && 'custom' in pendingTheme) ? pendingTheme.custom : null;
+        pendingTheme = null;
+        if (initialTheme === 'dark' || initialTheme === 'light') {
+          window.muapi.setTheme(initialTheme, initialCustom);
+        }
+
+        for (const pal of await sitePalettesPromise) {
+          if (pal && pal.bytes && pal.bytes.length > 0) {
+            window.muapi.loadPalette(pal.bytes, pal.filename, { isSite: true });
+          }
+        }
+        window.__ms47Ready = true;
+      } catch (e) {
+        console.error(e);
+        console.error(e.stack);
+      }
+    </script>
+  </body>
+</html>

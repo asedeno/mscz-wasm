@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 diff --git a/src/web/appshell/internal/applicationactioncontroller.cpp b/src/web/appshell/internal/applicationactioncontroller.cpp
-index c6c9aad3f1..050220ab13 100644
+index c6c9aad3..06ac93c7 100644
 --- a/src/web/appshell/internal/applicationactioncontroller.cpp
 +++ b/src/web/appshell/internal/applicationactioncontroller.cpp
 @@ -21,6 +21,8 @@
@@ -12,17 +12,20 @@ index c6c9aad3f1..050220ab13 100644
  #include "log.h"
  
  using namespace mu::appshell;
-@@ -33,4 +35,69 @@ void ApplicationActionController::preInit()
+@@ -33,4 +35,21 @@ void ApplicationActionController::preInit()
  
  void ApplicationActionController::init()
  {
-+    dispatcher()->reg(this, "action://copy", this, &ApplicationActionController::doGlobalCopy);
-+    dispatcher()->reg(this, "action://cut", this, &ApplicationActionController::doGlobalCut);
-+    dispatcher()->reg(this, "action://paste", this, &ApplicationActionController::doGlobalPaste);
-+    dispatcher()->reg(this, "action://undo", this, &ApplicationActionController::doGlobalUndo);
-+    dispatcher()->reg(this, "action://redo", this, &ApplicationActionController::doGlobalRedo);
-+    dispatcher()->reg(this, "action://delete", this, &ApplicationActionController::doGlobalDelete);
-+    dispatcher()->reg(this, "action://cancel", this, &ApplicationActionController::doGlobalCancel);
++    for (const char* act : { "copy", "cut", "paste", "undo", "redo", "delete" }) {
++        dispatcher()->reg(this, std::string("action://") + act, [this, target = std::string("action://notation/") + act]() {
++            if (hasProjectAndIsFocused()) {
++                dispatcher()->dispatch(target);
++            }
++        });
++    }
++    dispatcher()->reg(this, "action://cancel", [this]() {
++        dispatcher()->dispatch(hasProjectAndIsFocused() ? "action://notation/cancel" : "nav-escape");
++    });
 +}
 +
 +bool ApplicationActionController::hasProjectAndIsFocused() const
@@ -30,60 +33,9 @@ index c6c9aad3f1..050220ab13 100644
 +    bool hasProject = globalContext()->currentProject() != nullptr;
 +    bool isFocused = uiContextResolver()->currentUiContext() == context::UiCtxProjectFocused;
 +    return hasProject && isFocused;
-+}
-+
-+void ApplicationActionController::doGlobalCopy()
-+{
-+    if (hasProjectAndIsFocused()) {
-+        dispatcher()->dispatch("action://notation/copy");
-+    }
-+}
-+
-+void ApplicationActionController::doGlobalCut()
-+{
-+    if (hasProjectAndIsFocused()) {
-+        dispatcher()->dispatch("action://notation/cut");
-+    }
-+}
-+
-+void ApplicationActionController::doGlobalPaste()
-+{
-+    if (hasProjectAndIsFocused()) {
-+        dispatcher()->dispatch("action://notation/paste");
-+    }
-+}
-+
-+void ApplicationActionController::doGlobalUndo()
-+{
-+    if (hasProjectAndIsFocused()) {
-+        dispatcher()->dispatch("action://notation/undo");
-+    }
-+}
-+
-+void ApplicationActionController::doGlobalRedo()
-+{
-+    if (hasProjectAndIsFocused()) {
-+        dispatcher()->dispatch("action://notation/redo");
-+    }
-+}
-+
-+void ApplicationActionController::doGlobalDelete()
-+{
-+    if (hasProjectAndIsFocused()) {
-+        dispatcher()->dispatch("action://notation/delete");
-+    }
-+}
-+
-+void ApplicationActionController::doGlobalCancel()
-+{
-+    if (hasProjectAndIsFocused()) {
-+        dispatcher()->dispatch("action://notation/cancel");
-+    } else {
-+        dispatcher()->dispatch("nav-escape");
-+    }
  }
 diff --git a/src/web/appshell/internal/applicationactioncontroller.h b/src/web/appshell/internal/applicationactioncontroller.h
-index e1840a7f4d..4a874f385b 100644
+index e1840a7f..8c520d74 100644
 --- a/src/web/appshell/internal/applicationactioncontroller.h
 +++ b/src/web/appshell/internal/applicationactioncontroller.h
 @@ -29,12 +29,16 @@
@@ -103,24 +55,16 @@ index e1840a7f4d..4a874f385b 100644
  
  public:
      ApplicationActionController(const muse::modularity::ContextPtr& iocCtx)
-@@ -44,6 +48,15 @@ public:
+@@ -44,6 +48,7 @@ public:
      void init();
  
  private:
 +    bool hasProjectAndIsFocused() const;
-+
-+    void doGlobalCopy();
-+    void doGlobalCut();
-+    void doGlobalPaste();
-+    void doGlobalUndo();
-+    void doGlobalRedo();
-+    void doGlobalDelete();
-+    void doGlobalCancel();
  };
  }
  
 diff --git a/src/web/appshell/internal/applicationuiactions.cpp b/src/web/appshell/internal/applicationuiactions.cpp
-index 44a2d99b65..a65c139af7 100644
+index 44a2d99b..5df9a56f 100644
 --- a/src/web/appshell/internal/applicationuiactions.cpp
 +++ b/src/web/appshell/internal/applicationuiactions.cpp
 @@ -156,6 +156,60 @@ const UiActionList ApplicationUiActions::m_actions = {
@@ -183,4 +127,26 @@ index 44a2d99b65..a65c139af7 100644
 +             mu::context::CTX_ANY
               )
  };
+ 
+@@ -173,10 +227,6 @@ void ApplicationUiActions::init()
+     brailleConfiguration()->braillePanelEnabledChanged().onNotify(this, [this]() {
+         m_actionCheckedChanged.send({ TOGGLE_BRAILLE_ACTION_CODE });
+     });
+-
+-    notationConfiguration()->useNewPercussionPanelChanged().onNotify(this, [this]() {
+-        m_actionEnabledChanged.send({ TOGGLE_PERCUSSION_PANEL_ACTION_CODE });
+-    });
+ }
+ 
+ void ApplicationUiActions::listenOpenedDocksChanged(IDockWindow* window)
+@@ -209,10 +259,6 @@ const muse::ui::UiActionList& ApplicationUiActions::actionsList() const
+ 
+ bool ApplicationUiActions::actionEnabled(const UiAction& act) const
+ {
+-    if (act.code == TOGGLE_PERCUSSION_PANEL_ACTION_CODE) {
+-        return notationConfiguration()->useNewPercussionPanel();
+-    }
+-
+     return m_controller->canReceiveAction(act.code);
+ }
  

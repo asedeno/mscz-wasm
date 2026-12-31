@@ -45,9 +45,11 @@ def main() -> int:
 THIRD-PARTY & COMPONENT LICENSE NOTICES — MUSESCORE STUDIO 4.7.8 WEBASSEMBLY
 ================================================================================
 
-1. COMBINED WEBASSEMBLY BINARIES (`MuseScoreStudio.wasm`, `mscore-cli.wasm`)
+1. COMBINED WEBASSEMBLY BINARIES (`MuseScoreStudio.wasm`, `mscore-cli.wasm`, `MuseAudio.js`)
 --------------------------------------------------------------------------------
-- MuseScore Studio 4.7.8 (`v4.7.8`) and derivative patches (`patches/01..04`):
+- MuseScore Studio 4.7.8 (`v4.7.8`), patches (`patches/*.patch`), shared
+  daemon entrypoint (`shared/ms4-wasm/`), and `web/` host/JS bridge
+  (`viewer.html` Copyright (C) The Qt Company Ltd., `distr/*`):
   Copyright (C) 2002-2025 MuseScore Limited and contributors.
   Licensed under the GNU General Public License version 3 only (`GPL-3.0-only`).
   See `LICENSE.GPL` for full terms and warranty disclaimer.
@@ -55,14 +57,14 @@ THIRD-PARTY & COMPONENT LICENSE NOTICES — MUSESCORE STUDIO 4.7.8 WEBASSEMBLY
   Includes MuseScore Studio `v4.7.8`, Qt 6.10.2 (`wasm_singlethread` static
   libraries, elected under `GPL-3.0`), HarfBuzz 12.3.0, FreeType 2.14.1, FluidSynth
   2.3.3 (`LGPL-2.1-or-later`), Xiph `libogg` / `libvorbis` (Emscripten ports),
-  Emscripten 4.0.7 runtime sysroot libraries, and the `musescore-4.7.8-wasm`
-  build recipes, QPA plugin, and patches.
+  Emscripten 4.0.7 runtime sysroot libraries, and the `mscz-wasm`
+  build recipes, QPA plugin, Wasm sources, and patches.
 
 2. NET-NEW STANDALONE COMPONENTS (`MIT` LICENSE)
 --------------------------------------------------------------------------------
 The following original standalone components authored for this build are
 licensed under the MIT License (see `LICENSE.MIT`):
-  - `qheadless/` (Minimal Qt 6 static headless raster QPA plugin)
+  - `shared/qheadless/` (Minimal Qt 6 static headless raster QPA plugin)
   - `cli/mscore-cli` (Headless Node.js CLI wrapper)
   - `build.sh`, `notices/generate_notices.py`, `verify/*.cjs`
 When compiled and statically linked into `mscore-cli.wasm` or

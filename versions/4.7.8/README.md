@@ -20,45 +20,50 @@ Uses the shared `qt6-wasm` toolchain (`toolchains/qt6-wasm/Containerfile`):
 - Emscripten SDK `4.0.7`
 - Host runtime libs for Qt `qsb`: `libegl1`, `libopengl0`, `libgles2`
 
+## Wasm Sources & Web Assets (`web/`, `cli/`, `../../shared/ms4-wasm/`)
+
+- `../../shared/ms4-wasm/wasm_cli_daemon.cpp` (`GPL-3.0-only`) — Shared
+  persistent pure-MEMFS headless render daemon entrypoint for MuseScore 4.x.
+- `cli/wasm_share.qrc.in` — Qt resource template for embedded styles and
+  instruments configured out-of-tree by CMake.
+- `web/` (`viewer.html`, `distr/{muapi.js,muimpl.js,audiodriver.js}`) — Host
+  browser shell and JS/AudioWorklet wrappers overlaid into `out-web/` by
+  `build.sh` (including `?assets=` / `?v=` / `?palette=` / `?theme=` support
+  and `MuseAudio.js` preload alignment).
+
 ## Patches (`patches/`)
 
-Applied idempotently by `build.sh` on top of `v4.7.8` (all `GPL-3.0-only`):
+Patches applied idempotently by `build.sh` on top of `v4.7.8` (all
+`GPL-3.0-only`):
 
-- [`01-app-web-build-fixes.patch`](patches/01-app-web-build-fixes.patch): Fixes
-  4.7 `app-web` compile/link drift (`muse_create_module(appshell)` + `AUTORCC`
-  + `Qt6::GuiPrivate`, `WebInteractive::close`/`closeSync`/`closeAllDialogsSync`,
-  `WebAudioDriver` + `WebSoundFontController`, `WebApi`
-  `ContextInject`/`disconnect`, percussion-panel removal, `MsProcess` Wasm stub,
-  `QSslSocket` Wasm guard, and `-g0` Wasm `name` section stripping).
+- [`01-app-web-build-and-runtime-fixes.patch`](patches/01-app-web-build-and-runtime-fixes.patch):
+  Fixes 4.7 `app-web` compile/link drift, ODR includes (`appfactory.cpp` /
+  `guiapp.h`), drops unused `NotationPageModel`, fixes runtime crashes
+  (`ConvertFileToScoreService`, `GuiApp::setupNewContext`, `StartupScenario`,
+  `AppMenuBar.qml`), and updates `File → New…`/`Open…`/`Save`/`Parts…` &
+  `Format → Load/Save style…` menus.
 - [`02-museaudio-wasm-fixes.patch`](patches/02-museaudio-wasm-fixes.patch):
-  Fixes `MuseAudio` `NO_QT_SUPPORT` build and `AudioWorklet` runtime
-  (`CMakeLists.txt` target/macro ordering + `GetPlatformInfo` +
-  `MUSE_MODULE_AUDIO_WORKMODE=2` + `HEAPU8`, `RESOURCE_TYPE_MAP` as `String`,
-  `workmode.cpp`, `SoundFontRepository : Asyncable`, `GeneralAudioWorker`
-  thread priority guard, `EngineController(..., globalCtx())`, and
-  `async::processMessages()` inside `WebAudioEngine::process()`).
-- [`03-web-runtime-and-menu-fixes.patch`](patches/03-web-runtime-and-menu-fixes.patch):
-  Fixes runtime crashes and web UX (`ConvertFileToScoreService::init()`
-  cloud-stub null guard, `GuiApp::setupNewContext()` loading `:/qml/Main.qml`,
-  `IStartupScenario::runOnSplashScreen()` vtable alignment, `AppMenuBar.qml`
-  `required property var item` role fix, `File → New…`/`Open…`/`Save` direct
-  Wasm save, `WebApi::save()`, and `pointerdown` capture first-gesture audio
-  init in `viewer.html` + `muimpl.js`).
+  Fixes `MuseAudio` `NO_QT_SUPPORT` build and `AudioWorklet` runtime.
+- [`03-wasm-cli-and-daemon-wiring.patch`](patches/03-wasm-cli-and-daemon-wiring.patch):
+  Headless `wasm-cli` CMake target wiring `shared/ms4-wasm/wasm_cli_daemon.cpp`
+  and `cli/wasm_share.qrc.in`, plus `ConverterController` part-name
+  disambiguation and `QPixmapCache::clear()`.
 - [`04-native-grayscale-png.patch`](patches/04-native-grayscale-png.patch):
-  Native zlib-9 8-bit grayscale/gray+alpha PNG encoder (`pngwriter.cpp`).
-- [`05-headless-cli-daemon.patch`](patches/05-headless-cli-daemon.patch):
-  Headless `wasm-cli` CMake target, `wasm_share.qrc`, single-load parts export
-  + duplicate part-name disambiguation, and persistent `wasm_cli_daemon.cpp`
-  entrypoint.
-- [`06-wasm-theme-sync.patch`](patches/06-wasm-theme-sync.patch): Live
-  light/dark theme switching via `window.muapi.setTheme('dark' | 'light', custom?)`,
-  `?theme=dark|light`, and `postMessage({ type: 'mscz:setTheme', theme, custom? })`
-  (supporting optional `IUiConfiguration` theme style color/border overrides).
-- [`07-wasm-file-new-and-menus.patch`](patches/07-wasm-file-new-and-menus.patch):
-  Prompts to close the current score in `File → New…` under `Q_OS_WASM`,
-  adds `File → Parts…`, prunes dead `Edit → History` and `Diagnostics`, and
-  triggers a browser `.mscz` download on standalone `File → Save` in
-  `viewer.html`.
+  64-MP raster OOM cap and Qt-native 8-bit grayscale (`color_type = 0`) /
+  indexed black-ink alpha (`color_type = 3` + `tRNS`) PNG export via
+  `QImage::save(..., "png", 0)`.
+- [`05-wasm-webapi-extensions.patch`](patches/05-wasm-webapi-extensions.patch):
+  `WebApi` extensions for `save()`, unified `setTheme(dark, overridesJson)`
+  using `ThemeConverter::fromMap()`, and custom `.mpal` palette management.
+- [`06-wasm-global-edit-shortcuts.patch`](patches/06-wasm-global-edit-shortcuts.patch):
+  Registers global edit shortcuts (`copy`, `cut`, `paste`, `undo`, `redo`,
+  `delete`, `cancel`) in `src/web/appshell/`.
+- [`07-wasm-responsive-mobile-layout.patch`](patches/07-wasm-responsive-mobile-layout.patch):
+  Responsive top bar (`Main.qml`) and collapsible drawer sidebar
+  (`NotationFrame.qml`).
+- [`08-wasm-style-zoom-and-mpal-compat.patch`](patches/08-wasm-style-zoom-and-mpal-compat.patch):
+  Async `loadStyle()` / browser-download `saveStyle()`, Wasm `Ctrl+wheel` zoom
+  step normalization, and pre-4.0 `.mpal` `Read400` fallback.
 
 ## Building
 
@@ -97,9 +102,11 @@ node versions/4.7.8/verify/verify_daemon.cjs
 
 ## Licensing
 
-- Patches (`patches/*.patch`) and combined WebAssembly binaries
-  (`MuseScoreStudio.wasm`, `mscore-cli.wasm`, `MuseAudio.js`) are distributed
-  under **`GPL-3.0-only`** (`LICENSE.GPL`).
-- Standalone tooling in this directory (`build.sh`, `cli/mscore-cli`,
+- Patches (`patches/*.patch`), the shared daemon entrypoint
+  (`../../shared/ms4-wasm/`), `web/` (`viewer.html` [Qt `GPL-3.0-only`],
+  `distr/{muapi.js,muimpl.js,audiodriver.js}`), and combined WebAssembly
+  binaries (`MuseScoreStudio.wasm`, `mscore-cli.wasm`, `MuseAudio.js`) are
+  distributed under **`GPL-3.0-only`** (`LICENSE.GPL`).
+- Standalone tooling in this directory (`build.sh`, `cli/`,
   `notices/generate_notices.py`, `verify/*.cjs`) and the shared QPA plugin
   (`../../shared/qheadless/`) are **`MIT`**-licensed (`LICENSE.MIT`).

@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MIT -->
+<RCC>
+    <qresource prefix="/files/share">
+        <file alias="styles/MuseJazz.mss">@PROJECT_SOURCE_DIR@/share/styles/MuseJazz.mss</file>
+        <file alias="styles/MSN/16mm_MSN.mss">@PROJECT_SOURCE_DIR@/share/styles/MSN/16mm_MSN.mss</file>
+        <file alias="styles/MSN/18mm_MSN.mss">@PROJECT_SOURCE_DIR@/share/styles/MSN/18mm_MSN.mss</file>
+        <file alias="styles/MSN/20mm_MSN.mss">@PROJECT_SOURCE_DIR@/share/styles/MSN/20mm_MSN.mss</file>
+        <file alias="styles/MSN/22mm_MSN.mss">@PROJECT_SOURCE_DIR@/share/styles/MSN/22mm_MSN.mss</file>
+        <file alias="styles/MSN/25mm_MSN.mss">@PROJECT_SOURCE_DIR@/share/styles/MSN/25mm_MSN.mss</file>
+        <file alias="instruments/instruments.xml">@PROJECT_SOURCE_DIR@/share/instruments/instruments.xml</file>
+        <file alias="instruments/orders.xml">@PROJECT_SOURCE_DIR@/share/instruments/orders.xml</file>
+        <file alias="instruments/string_tunings_presets.json">@PROJECT_SOURCE_DIR@/share/instruments/string_tunings_presets.json</file>
+    </qresource>
+</RCC>
