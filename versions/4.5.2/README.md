@@ -67,7 +67,8 @@ Wasm C++/QML modules, web host assets, and daemon entrypoint:
   `WebInteractive` bridge (score load/save, live theme overrides, custom
   palettes, WebAudio startup, soundfont reload).
 - [`web/`](web/): Static browser host (`index.html`, `viewer.html`,
-  `distr/{muapi.js,muimpl.js,qtloader.js}`).
+  `distr/{muapi.js,muimpl.js,qtloader.js}`), supporting `?assets=`, `?v=`,
+  `?soundfont=`, `?palette=`, `?theme=`, and `?score=`.
 - [`cli/wasm_share.qrc.in`](cli/wasm_share.qrc.in): Qt resource manifest
   embedding `share/styles/*` and `share/instruments/*` into the Wasm binary.
 - [`../../shared/ms4-wasm/wasm_cli_daemon.cpp`](../../shared/ms4-wasm/wasm_cli_daemon.cpp):

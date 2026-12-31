@@ -51,12 +51,14 @@ SPDX-License-Identifier: LicenseRef-Qt-Commercial OR GPL-3.0-only
         const resolveAsset = (rel, withVer = true) =>
           (assetsBase || './') + rel.replace(/^\.?\//, '') + (withVer ? verQs : '');
 
-        const soundFontUrl = new URL(resolveAsset('sound/MS%20Basic.sf3'), window.location.href).toString();
+        const rawSoundFont = params.get('soundfont') || resolveAsset('sound/MS%20Basic.sf3');
+        const soundFontUrl = new URL(rawSoundFont, window.location.href).toString();
         const museAudioUrl = resolveAsset('MuseAudio.js', false);
 
         // Warm browser HTTP cache for audio worklet and SoundFont in parallel with MuseScoreStudio.wasm.
         for (const url of [soundFontUrl, museAudioUrl]) {
-          fetch(url, assetsBase ? { mode: 'cors' } : undefined)
+          const isCrossOrigin = new URL(url, window.location.href).origin !== window.location.origin;
+          fetch(url, isCrossOrigin ? { mode: 'cors' } : undefined)
             .then((r) => (r.ok ? r.arrayBuffer() : null))
             .catch(() => {});
         }

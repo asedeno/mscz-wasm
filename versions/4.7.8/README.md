@@ -28,8 +28,8 @@ Uses the shared `qt6-wasm` toolchain (`toolchains/qt6-wasm/Containerfile`):
   instruments configured out-of-tree by CMake.
 - `web/` (`viewer.html`, `distr/{muapi.js,muimpl.js,audiodriver.js}`) — Host
   browser shell and JS/AudioWorklet wrappers overlaid into `out-web/` by
-  `build.sh` (including `?assets=` / `?v=` / `?palette=` / `?theme=` support
-  and `MuseAudio.js` preload alignment).
+  `build.sh` (including `?assets=` / `?v=` / `?soundfont=` / `?palette=` /
+  `?theme=` support and `MuseAudio.js` preload alignment).
 
 ## Patches (`patches/`)
 

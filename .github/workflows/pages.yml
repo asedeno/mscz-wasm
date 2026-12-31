@@ -76,6 +76,67 @@ jobs:
           cp "${TMP}/release-manifest.json" "${SITE}/versions.json"
           cp test-fixtures/*.mscz "${SITE}/fixtures/"
 
+          # Relocate SoundFonts into a version-agnostic, content-addressed directory
+          # (_site/sound/<sha12><ext>) so identical files across versions (e.g.
+          # 4.5.2 & 4.7.8 MS Basic.sf3) are stored and cached once regardless of
+          # filename. Record each version's relative ?soundfont= URL in versions.json
+          # and rewrite the fallback inside index.html / viewer.html for direct visits.
+          python3 - "${SITE}" <<'PY'
+          import hashlib, json, pathlib, sys, urllib.parse
+
+          site = pathlib.Path(sys.argv[1])
+          manifest_path = site / 'versions.json'
+          manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+          versions = manifest.get('versions') or {}
+
+          def ver_key(v):
+              return tuple(int(p) if p.isdigit() else 0 for p in v.split('.'))
+
+          for ver in sorted(versions.keys(), key=ver_key):
+              ver_dir = site / ver
+              sound_dir = ver_dir / 'sound'
+              if not sound_dir.is_dir():
+                  continue
+              sfs = sorted(
+                  p for p in sound_dir.iterdir()
+                  if p.is_file() and p.suffix.lower() in ('.sf2', '.sf3')
+              )
+              if not sfs:
+                  continue
+              primary_sf = next(
+                  (p for p in sfs if p.name in ('MS Basic.sf3', 'MuseScore_General.sf3')),
+                  sfs[0],
+              )
+              for sf in sfs:
+                  sha12 = hashlib.sha256(sf.read_bytes()).hexdigest()[:12]
+                  shared_name = f'{sha12}{sf.suffix.lower()}'
+                  shared_sf = site / 'sound' / shared_name
+                  if not shared_sf.exists():
+                      shared_sf.parent.mkdir(parents=True, exist_ok=True)
+                      sf.replace(shared_sf)
+                      print(f'Relocated {ver}/sound/{sf.name} -> sound/{shared_name}')
+                  else:
+                      sf.unlink()
+                      print(f'Deduplicated {ver}/sound/{sf.name} -> sound/{shared_name}')
+                  if sf == primary_sf:
+                      rel_url = f'../sound/{shared_name}'
+                      versions[ver]['soundfont'] = rel_url
+                      old_rel = f'sound/{urllib.parse.quote(sf.name)}'
+                      for shell_name, helper in (('viewer.html', 'resolveAsset'), ('index.html', 'resolveAssetUrl')):
+                          shell = ver_dir / shell_name
+                          if shell.is_file():
+                              text = shell.read_text(encoding='utf-8')
+                              updated = text.replace(f"{helper}('{old_rel}')", f"'{rel_url}'")
+                              if updated != text:
+                                  shell.write_text(updated, encoding='utf-8')
+              try:
+                  next(sound_dir.iterdir())
+              except StopIteration:
+                  sound_dir.rmdir()
+
+          manifest_path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+          PY
+
           # Stamp release tag onto relative JS imports/scripts inside 4.x viewer.html / muapi.js
           # so browsers fetch updated JS wrappers + locateFile() Wasm assets without hard-refresh.
           RELEASE="$(python3 -c "import json, sys; print(json.load(open(sys.argv[1])).get('release', ''))" "${TMP}/release-manifest.json")"

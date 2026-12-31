@@ -57,7 +57,9 @@
           });
 
       // Prefetch MS Basic.sf3 in parallel with WebAssembly compilation.
-      const sfUrl = cfg.soundFontUrl !== undefined ? cfg.soundFontUrl : resolveAsset('sound/MS%20Basic.sf3');
+      const sfUrl = cfg.soundFontUrl !== undefined
+        ? cfg.soundFontUrl
+        : (params.get('soundfont') || resolveAsset('sound/MS%20Basic.sf3'));
       const sfPromise = sfUrl
         ? fetch(sfUrl)
             .then(r => (r.ok ? r.arrayBuffer() : null))
