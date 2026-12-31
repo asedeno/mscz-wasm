@@ -1,0 +1,877 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d23c654..942c199 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -79,6 +79,7 @@ option(MUE_BUILD_NOTATION_TESTS "Build notation tests" ON)
+ option(MUE_BUILD_PALETTE_MODULE "Build palette module" ON)
+ option(MUE_BUILD_PLAYBACK_MODULE "Build playback module" ON)
+ option(MUE_BUILD_PLAYBACK_TESTS "Build playback tests" ON)
++option(MUE_BUILD_PRINT_MODULE "Build print module" ON)
+ option(MUE_BUILD_PROJECT_MODULE "Build project module" ON)
+ option(MUE_BUILD_PROJECT_TESTS "Build project tests" ON)
+ 
+@@ -191,4 +192,6 @@ endif(OS_IS_WIN)
+ ###########################################
+ # Add VTest
+ ###########################################
+-add_subdirectory(vtest)
++if (NOT OS_IS_WASM)
++    add_subdirectory(vtest)
++endif()
+diff --git a/SetupConfigure.cmake b/SetupConfigure.cmake
+index e70c7f5..cf01bc2 100644
+--- a/SetupConfigure.cmake
++++ b/SetupConfigure.cmake
+@@ -111,6 +111,123 @@ if (OS_IS_FBSD)
+     set(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT OFF)
+ endif()
+ 
++set(MUE_CONFIGURATION_IS_APPWEB OFF)
++set(MUE_CONFIGURATION_IS_WASMCLI OFF)
++
++###########################################
++# CONFIGURE: Web App (Browser GUI)
++###########################################
++if(BUILD_CONFIGURE STREQUAL "APP-WEB")
++    set(MUE_CONFIGURATION_IS_APPWEB ON)
++
++    set(MUE_GENERAL_APP ON)
++    set(MUSE_ENABLE_UNIT_TESTS OFF)
++    set(MUSE_COMPILE_ASAN OFF)
++    set(MUE_RUN_LRELEASE OFF)
++    set(MUE_DOWNLOAD_SOUNDFONT OFF)
++    set(MUE_INSTALL_SOUNDFONT OFF)
++
++    set(MUSE_MODULE_UI ON)
++    set(MUSE_MODULE_SHORTCUTS ON)
++    set(MUE_BUILD_APPSHELL_MODULE ON)
++    set(MUE_BUILD_PROJECT_MODULE ON)
++    set(MUE_BUILD_NOTATION_MODULE ON)
++    set(MUE_BUILD_INSPECTOR_MODULE ON)
++    set(MUE_BUILD_INSTRUMENTSSCENE_MODULE ON)
++    set(MUE_BUILD_PALETTE_MODULE ON)
++
++    set(MUSE_MODULE_DOCKWINDOW OFF)
++    set(MUE_BUILD_PRINT_MODULE OFF)
++    set(MUSE_MODULE_ACCESSIBILITY OFF)
++    if (NOT DEFINED MUSE_WEB_ENABLE_AUDIO)
++        set(MUSE_WEB_ENABLE_AUDIO OFF)
++    endif()
++    if (MUSE_WEB_ENABLE_AUDIO)
++        set(MUSE_MODULE_AUDIO ON)
++        set(MUSE_MODULE_AUDIO_EXPORT OFF)
++        set(MUSE_MODULE_MPE ON)
++        set(MUE_BUILD_PLAYBACK_MODULE ON)
++    else()
++        set(MUSE_MODULE_AUDIO OFF)
++        set(MUSE_MODULE_MPE OFF)
++        set(MUE_BUILD_PLAYBACK_MODULE OFF)
++    endif()
++    set(MUSE_MODULE_AUDIOPLUGINS OFF)
++    set(MUSE_MODULE_MIDI OFF)
++    set(MUSE_MODULE_MUSESAMPLER OFF)
++    set(MUSE_MODULE_NETWORK OFF)
++    set(MUSE_MODULE_VST OFF)
++    set(MUSE_MODULE_AUTOBOT OFF)
++    set(MUSE_MODULE_CLOUD OFF)
++    set(MUSE_MODULE_LANGUAGES OFF)
++    set(MUSE_MODULE_LEARN OFF)
++    set(MUSE_MODULE_MULTIINSTANCES OFF)
++    set(MUSE_MODULE_EXTENSIONS OFF)
++    set(MUSE_MODULE_UPDATE OFF)
++    set(MUSE_MODULE_WORKSPACE OFF)
++    set(MUSE_MODULE_TOURS OFF)
++    set(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT OFF)
++
++    set(MUE_BUILD_CONVERTER_MODULE OFF)
++    set(MUE_BUILD_MUSESOUNDS_MODULE OFF)
++    set(MUE_BUILD_BRAILLE_MODULE OFF)
++    set(MUE_BUILD_IMPORTEXPORT_MODULE OFF)
++    set(MUE_BUILD_IMAGESEXPORT_MODULE OFF)
++    set(MUE_BUILD_VIDEOEXPORT_MODULE OFF)
++endif()
++
++###########################################
++# CONFIGURE: Wasm CLI (Headless Node.js / Daemon)
++###########################################
++if(BUILD_CONFIGURE STREQUAL "WASM-CLI")
++    set(MUE_CONFIGURATION_IS_WASMCLI ON)
++
++    set(MUSE_ENABLE_UNIT_TESTS OFF)
++    set(MUSE_MODULE_GLOBAL_LOGGER_DEBUGLEVEL OFF)
++    set(MUSE_COMPILE_ASAN OFF)
++    set(MUE_RUN_LRELEASE OFF)
++    set(MUE_DOWNLOAD_SOUNDFONT OFF)
++    set(MUE_INSTALL_SOUNDFONT OFF)
++
++    set(MUE_BUILD_IMAGESEXPORT_MODULE ON)
++    set(MUE_BUILD_CONVERTER_MODULE ON)
++    set(MUE_BUILD_PROJECT_MODULE ON)
++    set(MUE_BUILD_NOTATION_MODULE ON)
++    set(MUSE_MODULE_UI ON)
++
++    set(MUSE_MODULE_DOCKWINDOW OFF)
++    set(MUE_BUILD_PRINT_MODULE OFF)
++    set(MUSE_MODULE_ACCESSIBILITY OFF)
++    set(MUSE_MODULE_AUDIO OFF)
++    set(MUSE_MODULE_AUDIOPLUGINS OFF)
++    set(MUE_BUILD_BRAILLE_MODULE OFF)
++    set(MUSE_MODULE_MIDI OFF)
++    set(MUSE_MODULE_MPE OFF)
++    set(MUSE_MODULE_MUSESAMPLER OFF)
++    set(MUSE_MODULE_NETWORK OFF)
++    set(MUSE_MODULE_SHORTCUTS OFF)
++    set(MUSE_MODULE_VST OFF)
++    set(MUE_BUILD_APPSHELL_MODULE OFF)
++    set(MUSE_MODULE_AUTOBOT OFF)
++    set(MUSE_MODULE_CLOUD OFF)
++    set(MUE_BUILD_INSPECTOR_MODULE OFF)
++    set(MUE_BUILD_INSTRUMENTSSCENE_MODULE OFF)
++    set(MUSE_MODULE_LANGUAGES OFF)
++    set(MUSE_MODULE_LEARN OFF)
++    set(MUSE_MODULE_MULTIINSTANCES OFF)
++    set(MUE_BUILD_MUSESOUNDS_MODULE OFF)
++    set(MUE_BUILD_PALETTE_MODULE OFF)
++    set(MUE_BUILD_PLAYBACK_MODULE OFF)
++    set(MUSE_MODULE_EXTENSIONS OFF)
++    set(MUSE_MODULE_UPDATE OFF)
++    set(MUSE_MODULE_WORKSPACE OFF)
++    set(MUSE_MODULE_TOURS OFF)
++
++    set(MUE_BUILD_IMPORTEXPORT_MODULE OFF)
++    set(MUE_BUILD_VIDEOEXPORT_MODULE OFF)
++    set(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT OFF)
++endif()
++
+ ###########################################
+ # CONFIGURE: VTest
+ ###########################################
+@@ -270,7 +387,10 @@ def_opt(MUE_BUILD_MUSESOUNDS_MODULE ${MUE_BUILD_MUSESOUNDS_MODULE})
+ def_opt(MUE_BUILD_NOTATION_MODULE ${MUE_BUILD_NOTATION_MODULE})
+ def_opt(MUE_BUILD_PALETTE_MODULE ${MUE_BUILD_PALETTE_MODULE})
+ def_opt(MUE_BUILD_PLAYBACK_MODULE ${MUE_BUILD_PLAYBACK_MODULE})
++def_opt(MUE_BUILD_PRINT_MODULE ${MUE_BUILD_PRINT_MODULE})
+ def_opt(MUE_BUILD_PROJECT_MODULE ${MUE_BUILD_PROJECT_MODULE})
++def_opt(MUE_CONFIGURATION_IS_WASMCLI ${MUE_CONFIGURATION_IS_WASMCLI})
++def_opt(MUE_CONFIGURATION_IS_APPWEB ${MUE_CONFIGURATION_IS_APPWEB})
+ def_opt(MUE_BUILD_IMPORTEXPORT_MODULE ${MUE_BUILD_IMPORTEXPORT_MODULE})
+ def_opt(MUE_BUILD_VIDEOEXPORT_MODULE ${MUE_BUILD_VIDEOEXPORT_MODULE})
+ def_opt(MUE_BUILD_IMAGESEXPORT_MODULE ${MUE_BUILD_IMAGESEXPORT_MODULE})
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 1538ce5..fe43217 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -26,7 +26,15 @@ add_subdirectory(app)
+ 
+ # Modules
+ if (MUE_BUILD_APPSHELL_MODULE)
+-    add_subdirectory(appshell)
++    if (MUE_CONFIGURATION_IS_APPWEB)
++        add_subdirectory(${WASM_SRC_DIR}/appshell_web appshell_web)
++    else()
++        add_subdirectory(appshell)
++    endif()
++endif()
++
++if (MUE_CONFIGURATION_IS_APPWEB)
++    add_subdirectory(${WASM_SRC_DIR}/webbridge webbridge)
+ endif()
+ 
+ if (MUE_BUILD_BRAILLE_MODULE)
+@@ -68,7 +76,9 @@ if (MUE_BUILD_PLAYBACK_MODULE)
+     add_subdirectory(playback)
+ endif()
+ 
+-add_subdirectory(print)
++if (MUE_BUILD_PRINT_MODULE)
++    add_subdirectory(print)
++endif()
+ 
+ if (MUE_BUILD_PROJECT_MODULE)
+     add_subdirectory(project)
+@@ -80,7 +90,3 @@ endif()
+ 
+ # Stubs
+ add_subdirectory(stubs)
+-
+-if (OS_IS_WASM)
+-    add_subdirectory(wasmtest)
+-endif()
+diff --git a/src/app/CMakeLists.txt b/src/app/CMakeLists.txt
+index da1d273..adb2a77 100644
+--- a/src/app/CMakeLists.txt
++++ b/src/app/CMakeLists.txt
+@@ -79,35 +79,11 @@ elseif(OS_IS_MAC)
+     message("MACOSX_BUNDLE_VERSION: ${MACOSX_BUNDLE_LONG_VERSION_STRING}.${MACOSX_BUNDLE_BUNDLE_VERSION}")
+ 
+ elseif(OS_IS_WASM)
+-
+-    include_directories(${MODULE} PUBLIC
+-        ${PROJECT_BINARY_DIR}
+-        ${CMAKE_CURRENT_BINARY_DIR}
+-        ${PROJECT_SOURCE_DIR}
+-        ${PROJECT_SOURCE_DIR}/src
+-        ${PROJECT_SOURCE_DIR}/src/framework
+-        ${PROJECT_SOURCE_DIR}/src/framework/global
+-    )
+-    set(EMCC_LINKER_FLAGS "\
+-        -s WASM=1 \
+-        -s FULL_ES2=1 \
+-        -s FULL_ES3=1 \
+-        -s USE_WEBGL2=1 \
+-        -s USE_ZLIB=1 \
+-        -s EXIT_RUNTIME=1 \
+-        -s \"EXTRA_EXPORTED_RUNTIME_METHODS=['UTF16ToString', 'stringToUTF16']\" \
+-        --bind \
+-        -s FETCH=1 \
+-        -s FORCE_FILESYSTEM=1 \
+-        -g \
+-        -s ASSERTIONS=2 \
+-        -s DEMANGLE_SUPPORT=1 \
+-        -s GL_DEBUG=0 \
+-        -s ALLOW_MEMORY_GROWTH=1 \
+-        -s TOTAL_MEMORY=33554432 \
+-        -s ERROR_ON_UNDEFINED_SYMBOLS=0 \
+-        -O3 \
+-    ")
++    if (MUE_CONFIGURATION_IS_WASMCLI)
++        set(EXECUTABLE_NAME mscore-cli)
++    else()
++        set(EXECUTABLE_NAME MuseScoreStudio)
++    endif()
+ elseif(OS_IS_FBSD)
+     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -L /usr/local/lib -lasound -lpthread")
+ 
+@@ -143,7 +119,6 @@ set(LINK_LIB
+     muse::learn
+     notation
+     project
+-    print
+     commonscene
+     palette
+     inspector
+@@ -153,10 +128,16 @@ set(LINK_LIB
+     muse::update
+     )
+ 
++if (MUE_BUILD_PRINT_MODULE)
++    list(APPEND LINK_LIB print)
++endif()
++
+ if (MUSE_MODULE_UI)
+     list(APPEND LINK_LIB muse::ui)
+     list(APPEND LINK_LIB muse::uicomponents)
+-    list(APPEND LINK_LIB muse::dockwindow)
++    if (MUSE_MODULE_DOCKWINDOW)
++        list(APPEND LINK_LIB muse::dockwindow)
++    endif()
+ endif()
+ 
+ if (MUSE_MODULE_TOURS)
+@@ -179,39 +160,36 @@ if (MUE_BUILD_MUSESOUNDS_MODULE)
+     list(APPEND LINK_LIB musesounds)
+ endif()
+ 
+-if (NOT CC_IS_EMSCRIPTEN)
+-    list(APPEND LINK_LIB muse::cloud)
+-    list(APPEND LINK_LIB muse::languages)
+-    list(APPEND LINK_LIB muse::multiinstances)
++list(APPEND LINK_LIB muse::cloud)
++list(APPEND LINK_LIB muse::languages)
++list(APPEND LINK_LIB muse::multiinstances)
+ 
+-    if (MUSE_MODULE_EXTENSIONS)
+-        list(APPEND LINK_LIB muse::extensions)
+-    endif()
++if (MUSE_MODULE_EXTENSIONS)
++    list(APPEND LINK_LIB muse::extensions)
++endif()
+ 
+-    if (MUE_BUILD_IMPORTEXPORT_MODULE)
+-        set(LINK_LIB ${LINK_LIB}
+-            iex_musicxml
+-            iex_bb
+-            iex_bww
+-            iex_capella
+-            iex_guitarpro
+-            iex_midi
+-            iex_musedata
+-            iex_ove
+-            iex_audioexport
+-            iex_imagesexport
+-            iex_mei
+-        )
++if (MUE_BUILD_IMPORTEXPORT_MODULE)
++    set(LINK_LIB ${LINK_LIB}
++        iex_musicxml
++        iex_bb
++        iex_bww
++        iex_capella
++        iex_guitarpro
++        iex_midi
++        iex_musedata
++        iex_ove
++        iex_audioexport
++        iex_imagesexport
++        iex_mei
++    )
+ 
+-        if (MUE_BUILD_VIDEOEXPORT_MODULE)
+-            list(APPEND LINK_LIB iex_videoexport)
+-        endif()
+-    else()
+-        if (MUE_BUILD_IMAGESEXPORT_MODULE)
+-            list(APPEND LINK_LIB iex_imagesexport)
+-        endif()
++    if (MUE_BUILD_VIDEOEXPORT_MODULE)
++        list(APPEND LINK_LIB iex_videoexport)
++    endif()
++else()
++    if (MUE_BUILD_IMAGESEXPORT_MODULE)
++        list(APPEND LINK_LIB iex_imagesexport)
+     endif()
+-
+ endif()
+ 
+ 
+@@ -229,15 +207,15 @@ if (OS_IS_WIN)
+     list(APPEND MSCORE_APPEND_SRC ${WINDOWS_ICONS_RC})
+ endif()
+ 
+-if (CC_IS_EMSCRIPTEN)
+-    list(APPEND LINK_LIB wasmtest)
+-
+-    foreach(link ${LINK_LIB} )
+-        list(APPEND MSCORE_APPEND_SRC $<TARGET_OBJECTS:${link}>)
+-    endforeach()
+-
+-    list(APPEND MSCORE_APPEND_SRC $<TARGET_OBJECTS:sndfile>)
+-    list(APPEND MSCORE_APPEND_SRC $<TARGET_OBJECTS:fluidsynth>)
++if (OS_IS_WASM AND MUE_CONFIGURATION_IS_WASMCLI)
++    list(APPEND MSCORE_APPEND_SRC ${MS4_SHARED_DIR}/wasm_cli_daemon.cpp)
++    if (QHEADLESS_DIR)
++        add_subdirectory(${QHEADLESS_DIR} qheadless)
++        list(APPEND LINK_LIB qheadless)
++    endif()
++elseif (OS_IS_WASM AND MUE_CONFIGURATION_IS_APPWEB)
++    list(APPEND MSCORE_APPEND_SRC ${WASM_SRC_DIR}/webbridge/webapi_export.cpp)
++    list(APPEND LINK_LIB webbridge)
+ endif()
+ 
+ ###########################################
+@@ -247,12 +225,16 @@ qt_add_resources(APP_RCC_SOURCES app.qrc)
+ if (OS_IS_WIN)
+     qt_add_resources(APP_RCC_SOURCES app_win.qrc)
+ endif()
++if (OS_IS_WASM AND WASM_SHARE_QRC_IN)
++    configure_file(${WASM_SHARE_QRC_IN} ${CMAKE_CURRENT_BINARY_DIR}/wasm_share.qrc @ONLY)
++    qt_add_resources(APP_RCC_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/wasm_share.qrc)
++endif()
+ 
+ ###########################################
+ # Executable declaration
+ ###########################################
+ 
+-add_executable(MuseScoreStudio
++set(APP_SOURCES
+     WIN32 MACOSX_BUNDLE
+     ${APP_RCC_SOURCES}
+     ${MSCORE_APPEND_SRC}
+@@ -269,6 +251,12 @@ add_executable(MuseScoreStudio
+     internal/guiapp.h
+ )
+ 
++if (OS_IS_WASM AND MUE_CONFIGURATION_IS_APPWEB)
++    qt_add_executable(MuseScoreStudio ${APP_SOURCES})
++else()
++    add_executable(MuseScoreStudio ${APP_SOURCES})
++endif()
++
+ ###########################################
+ # Setting target properties
+ ###########################################
+@@ -301,7 +289,45 @@ if (CC_IS_MSVC)
+ endif(CC_IS_MSVC)
+ 
+ if (OS_IS_WASM)
+-    set_target_properties(MuseScoreStudio PROPERTIES LINK_FLAGS "${EMCC_LINKER_FLAGS}")
++    target_link_options(MuseScoreStudio PRIVATE ${EMCC_LINKER_FLAGS} -g0)
++    if (MUE_CONFIGURATION_IS_WASMCLI)
++        target_compile_definitions(MuseScoreStudio PRIVATE
++            MS4_DAEMON_LEGACY_APP_PERFORM=1
++            MS4_DAEMON_LEGACY_PROJECT_LOAD=1
++        )
++        qt_import_plugins(MuseScoreStudio EXCLUDE Qt6::QWasmIntegrationPlugin)
++        target_link_options(MuseScoreStudio PRIVATE
++            -lembind
++            "SHELL:-s ALLOW_MEMORY_GROWTH=1"
++            "SHELL:-s INITIAL_MEMORY=67108864"
++            "SHELL:-s MAXIMUM_MEMORY=1073741824"
++            "SHELL:-s STACK_SIZE=5242880"
++            "SHELL:-s ENVIRONMENT=node"
++            "SHELL:-s FORCE_FILESYSTEM=1"
++            "SHELL:-lnodefs.js"
++            "SHELL:-s MODULARIZE=1"
++            "SHELL:-s EXPORT_NAME=createMscoreCli"
++            "SHELL:-s EXIT_RUNTIME=0"
++            "SHELL:-s EXPORTED_RUNTIME_METHODS=ccall,FS,NODEFS,ENV,UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU8,callMain"
++            "SHELL:-s EXPORTED_FUNCTIONS=[_main,_malloc,_free,_ms4_daemon_init,_ms4_daemon_run_job]"
++        )
++    else()
++        target_include_directories(MuseScoreStudio PRIVATE ${WASM_SRC_DIR})
++        include(${WASM_SRC_DIR}/webbridge/exported_functions.cmake)
++        target_link_options(MuseScoreStudio PRIVATE
++            -lembind
++            "SHELL:-s ALLOW_MEMORY_GROWTH=1"
++            "SHELL:-s INITIAL_MEMORY=134217728"
++            "SHELL:-s MAXIMUM_MEMORY=2147483648"
++            "SHELL:-s STACK_SIZE=5242880"
++            "SHELL:-s FORCE_FILESYSTEM=1"
++            ${EXPORTED_FUNCTIONS}
++        )
++        set_target_properties(MuseScoreStudio PROPERTIES QT_WASM_EXTRA_EXPORTED_METHODS "ccall,HEAPU8,HEAPF32,FS")
++        if (MUSE_MODULE_AUDIO)
++            target_link_options(MuseScoreStudio PRIVATE -sUSE_OGG=1 -sUSE_VORBIS=1)
++        endif()
++    endif()
+ endif(OS_IS_WASM)
+ 
+ 
+@@ -309,14 +335,7 @@ endif(OS_IS_WASM)
+ # Link
+ ###########################################
+ 
+-if (NOT CC_IS_EMSCRIPTEN)
+-    target_link_libraries(MuseScoreStudio ${LINK_LIB} ${COVERAGE_LINK_FLAGS})
+-else()
+-    target_link_libraries(MuseScoreStudio PRIVATE ${QT_LIBRARIES})
+-
+-    find_package(Qt6QmlImportScanner REQUIRED)
+-    qt_import_qml_plugins(MuseScoreStudio PATH_TO_SCAN ${CMAKE_SOURCE_DIR})
+-endif()
++target_link_libraries(MuseScoreStudio PRIVATE ${LINK_LIB} ${COVERAGE_LINK_FLAGS})
+ 
+ 
+ ###########################################
+@@ -484,15 +503,6 @@ elseif(OS_IS_MAC)
+ ###########################################
+ elseif(OS_IS_WASM)
+ 
+-    function(copy_html_js_launch_files target)
+-        set(APPNAME ${target})
+-        configure_file("${_qt6Core_install_prefix}/plugins/platforms/wasm_shell.html" "public_html/${target}.qt.html")
+-        configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtloader.js" public_html/qtloader.js COPYONLY)
+-        configure_file("${_qt6Core_install_prefix}/plugins/platforms/qtlogo.svg" public_html/qtlogo.svg COPYONLY)
+-    endfunction()
+-
+-    copy_html_js_launch_files(MuseScoreStudio)
+-
+ else()
+     message(FATAL_ERROR "Unsupported Platform: ${CMAKE_HOST_SYSTEM_NAME}")
+ endif()
+diff --git a/src/app/appfactory.cpp b/src/app/appfactory.cpp
+index b058612..3754be8 100644
+--- a/src/app/appfactory.cpp
++++ b/src/app/appfactory.cpp
+@@ -84,7 +84,9 @@
+ #endif
+ 
+ #ifdef MUSE_MODULE_UI
++#ifdef MUSE_MODULE_DOCKWINDOW
+ #include "framework/dockwindow/dockmodule.h"
++#endif
+ #include "framework/ui/uimodule.h"
+ #include "framework/uicomponents/uicomponentsmodule.h"
+ #endif
+@@ -108,7 +110,17 @@
+ #endif
+ 
+ // Modules
++#ifdef MUE_BUILD_APPSHELL_MODULE
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "appshell_web/appshellmodule.h"
++#else
+ #include "appshell/appshellmodule.h"
++#endif
++#endif
++
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++#include "webbridge/webbridgemodule.h"
++#endif
+ 
+ #ifdef MUSE_MODULE_AUTOBOT
+ #include "autobot/autobotmodule.h"
+@@ -185,7 +197,9 @@
+ #include "extensions/extensionsmodule.h"
+ #endif
+ 
++#ifdef MUE_BUILD_PRINT_MODULE
+ #include "print/printmodule.h"
++#endif
+ 
+ #ifdef MUE_BUILD_PROJECT_MODULE
+ #include "project/projectmodule.h"
+@@ -199,10 +213,6 @@
+ #include "stubs/workspacescene/workspacescenestubmodule.h"
+ #endif
+ 
+-#ifdef Q_OS_WASM
+-#include "wasmtest/wasmtestmodule.h"
+-#endif
+-
+ using namespace muse;
+ using namespace mu::app;
+ 
+@@ -258,7 +268,9 @@ std::shared_ptr<muse::IApplication> AppFactory::newGuiApp(const CmdOptions& opti
+ #ifdef MUSE_MODULE_UI
+     app->addModule(new muse::ui::UiModule());
+     app->addModule(new muse::uicomponents::UiComponentsModule());
++#ifdef MUSE_MODULE_DOCKWINDOW
+     app->addModule(new muse::dock::DockModule());
++#endif
+ #endif
+     app->addModule(new muse::tours::ToursModule());
+     app->addModule(new muse::vst::VSTModule());
+@@ -319,14 +331,16 @@ std::shared_ptr<muse::IApplication> AppFactory::newGuiApp(const CmdOptions& opti
+ #ifdef MUSE_MODULE_EXTENSIONS
+     app->addModule(new muse::extensions::ExtensionsModule());
+ #endif
++#ifdef MUE_BUILD_PRINT_MODULE
+     app->addModule(new mu::print::PrintModule());
++#endif
+     app->addModule(new mu::project::ProjectModule());
+     app->addModule(new muse::update::UpdateModule());
+     app->addModule(new muse::workspace::WorkspaceModule());
+     app->addModule(new mu::workspacescene::WorkspaceSceneModule());
+ 
+-#ifdef Q_OS_WASM
+-    app->addModule(new mu::wasmtest::WasmTestModule());
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++    app->addModule(new mu::webbridge::WebBridgeModule());
+ #endif
+ 
+     return app;
+@@ -377,7 +391,9 @@ std::shared_ptr<muse::IApplication> AppFactory::newConsoleApp(const CmdOptions&
+ #ifdef MUSE_MODULE_UI
+     app->addModule(new muse::ui::UiModule());
+     app->addModule(new muse::uicomponents::UiComponentsModule());
++#ifdef MUSE_MODULE_DOCKWINDOW
+     app->addModule(new muse::dock::DockModule());
++#endif
+ #endif
+     app->addModule(new muse::tours::ToursModule());
+     app->addModule(new muse::vst::VSTModule());
+@@ -435,14 +451,16 @@ std::shared_ptr<muse::IApplication> AppFactory::newConsoleApp(const CmdOptions&
+ #ifdef MUSE_MODULE_EXTENSIONS
+     app->addModule(new muse::extensions::ExtensionsModule());
+ #endif
++#ifdef MUE_BUILD_PRINT_MODULE
+     app->addModule(new mu::print::PrintModule());
++#endif
+     app->addModule(new mu::project::ProjectModule());
+     app->addModule(new muse::update::UpdateModule());
+     app->addModule(new muse::workspace::WorkspaceModule());
+     app->addModule(new mu::workspacescene::WorkspaceSceneModule());
+ 
+-#ifdef Q_OS_WASM
+-    app->addModule(new mu::wasmtest::WasmTestModule());
++#ifdef MUE_CONFIGURATION_IS_APPWEB
++    app->addModule(new mu::webbridge::WebBridgeModule());
+ #endif
+ 
+     return app;
+diff --git a/src/app/internal/guiapp.cpp b/src/app/internal/guiapp.cpp
+index 615c0df..c7c1307 100644
+--- a/src/app/internal/guiapp.cpp
++++ b/src/app/internal/guiapp.cpp
+@@ -2,10 +2,14 @@
+ 
+ #include <QApplication>
+ #include <QQmlApplicationEngine>
++#ifndef Q_OS_WASM
+ #include <QThreadPool>
++#endif
+ #include <QQuickWindow>
+ 
++#ifndef MUE_CONFIGURATION_IS_APPWEB
+ #include "appshell/view/internal/splashscreen/splashscreen.h"
++#endif
+ #include "ui/iuiengine.h"
+ 
+ #include "muse_framework_config.h"
+@@ -79,6 +83,7 @@ void GuiApp::perform()
+         m->onPreInit(runMode);
+     }
+ 
++#ifndef MUE_CONFIGURATION_IS_APPWEB
+     SplashScreen* splashScreen = nullptr;
+     if (multiInstancesProvider()->isMainInstance()) {
+         splashScreen = new SplashScreen(SplashScreen::Default);
+@@ -100,6 +105,12 @@ void GuiApp::perform()
+     if (splashScreen) {
+         splashScreen->show();
+     }
++#else
++    struct SplashScreen {
++        void close() {}
++    };
++    SplashScreen* splashScreen = nullptr;
++#endif
+ 
+     // ====================================================
+     // Setup modules: onInit
+@@ -141,6 +152,7 @@ void GuiApp::perform()
+     //! NOTE Adjust GS Api
+     //! We can hide this algorithm in GSApiProvider,
+     //! but it is intentionally left here to illustrate what is happening.
++#ifndef Q_OS_WASM
+     {
+         GraphicsApiProvider* gApiProvider = new GraphicsApiProvider(BaseApplication::appVersion());
+ 
+@@ -171,10 +183,13 @@ void GuiApp::perform()
+             });
+         }
+     }
++#endif
+ 
+     QQmlApplicationEngine* engine = ioc()->resolve<muse::ui::IUiEngine>("app")->qmlAppEngine();
+ 
+-#if defined(Q_OS_WIN)
++#if defined(MUE_CONFIGURATION_IS_APPWEB)
++    const QString mainQmlFile = "/Main.qml";
++#elif defined(Q_OS_WIN)
+     const QString mainQmlFile = "/platform/win/Main.qml";
+ #elif defined(Q_OS_MACOS)
+     const QString mainQmlFile = "/platform/mac/Main.qml";
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index 1ce100c..28599d2 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -26,6 +26,10 @@
+ #include <QApplication>
+ #include <QStyleHints>
+ #include <QQuickWindow>
++#ifdef MUE_CONFIGURATION_IS_WASMCLI
++#include <QtPlugin>
++Q_IMPORT_PLUGIN(QHeadlessIntegrationPlugin)
++#endif
+ 
+ #include "appfactory.h"
+ #include "internal/commandlineparser.h"
+@@ -70,6 +74,9 @@ static void app_init_qrc()
+ #ifdef Q_OS_WIN
+     Q_INIT_RESOURCE(app_win);
+ #endif
++#ifdef Q_OS_WASM
++    Q_INIT_RESOURCE(wasm_share);
++#endif
+ }
+ 
+ int main(int argc, char** argv)
+@@ -92,6 +99,17 @@ int main(int argc, char** argv)
+ 
+     qputenv("QT_STYLE_OVERRIDE", "Fusion");
+     qputenv("QML_DISABLE_DISK_CACHE", "true");
++    if (!qEnvironmentVariableIsSet("MU_QV4_GC_TIMELIMIT")) {
++        qputenv("QV4_GC_TIMELIMIT", "0");
++    }
++#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
++    if (!qEnvironmentVariableIsSet("QT_QUICK_FLICKABLE_WHEEL_DECELERATION")) {
++        qputenv("QT_QUICK_FLICKABLE_WHEEL_DECELERATION", "5000");
++    }
++#endif
++#ifdef MUE_CONFIGURATION_IS_WASMCLI
++    qputenv("QT_QPA_PLATFORM", "headless");
++#endif
+ 
+ #ifdef Q_OS_LINUX
+     if (qEnvironmentVariable("QT_QPA_PLATFORM") != "offscreen") {
+diff --git a/src/converter/internal/convertercontroller.cpp b/src/converter/internal/convertercontroller.cpp
+index 92c809e..8d2f65b 100644
+--- a/src/converter/internal/convertercontroller.cpp
++++ b/src/converter/internal/convertercontroller.cpp
+@@ -25,7 +25,11 @@
+ #include <QJsonObject>
+ #include <QJsonArray>
+ #include <QJsonParseError>
++#include <QPixmapCache>
++#include <unordered_map>
+ 
++#include "defer.h"
++#include "engraving/dom/score.h"
+ #include "global/io/file.h"
+ #include "global/io/dir.h"
+ 
+@@ -117,6 +121,50 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+     return fileConvert(in, out, stylePath, forceMode, soundProfile, extensionUri, transposeOptions);
+ }
+ 
++static QString sanitizePartName(const QString& raw, size_t index)
++{
++    QString s = raw.trimmed();
++    for (QChar& c : s) {
++        if (c == '/' || c == '\\' || c == '\0' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
++            c = '_';
++        }
++    }
++    while (s.contains("..")) {
++        s.replace("..", "_");
++    }
++    if (s.isEmpty() || s == ".") {
++        s = QString("Part_%1").arg(index + 1);
++    }
++    return s;
++}
++
++static QString uniquePartName(std::unordered_map<std::string, int>& seen, const QString& raw, size_t index)
++{
++    QString s = sanitizePartName(raw, index);
++    int count = ++seen[s.toStdString()];
++    return count > 1 ? QString("%1_%2").arg(s).arg(count) : s;
++}
++
++static void preparePartsForExport(IMasterNotationPtr masterNotation)
++{
++    if (!masterNotation) {
++        return;
++    }
++    masterNotation->notation()->setViewMode(ViewMode::PAGE);
++    for (IExcerptNotationPtr excerpt : masterNotation->excerpts()) {
++        if (!excerpt || !excerpt->notation()) {
++            continue;
++        }
++        excerpt->notation()->setViewMode(ViewMode::PAGE);
++        if (excerpt->notation()->elements() && excerpt->notation()->elements()->msScore()) {
++            auto* score = excerpt->notation()->elements()->msScore();
++            if (!score->autoLayoutEnabled()) {
++                score->doLayout();
++            }
++        }
++    }
++}
++
+ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io::path_t& out,
+                                      const muse::io::path_t& stylePath,
+                                      bool forceMode,
+@@ -128,6 +176,13 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+ 
+     LOGI() << "in: " << in << ", out: " << out;
+ 
++    std::string suffix = io::suffix(out);
++
++    auto writer = writers()->writer(suffix);
++    if (!writer && suffix != engraving::MSCZ && suffix != engraving::MSCX && suffix != engraving::MSCS) {
++        return make_ret(Err::ConvertTypeUnknown);
++    }
++
+     auto notationProject = notationCreator()->newProject(iocContext());
+     IF_ASSERT_FAILED(notationProject) {
+         return make_ret(Err::UnknownError);
+@@ -154,17 +209,18 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+ 
+     globalContext()->setCurrentProject(notationProject);
+ 
++    DEFER {
++        globalContext()->setCurrentProject(nullptr);
++        QPixmapCache::clear();
++    };
++
+     // Check if this is a part conversion job
+     QString baseName = QString::fromStdString(io::completeBasename(out).toStdString());
+     if (baseName.contains('*')) {
+-        return convertScoreParts(in, out, stylePath, forceMode);
+-    }
+-
+-    std::string suffix = io::suffix(out);
+-
+-    auto writer = writers()->writer(suffix);
+-    if (!writer) {
+-        return make_ret(Err::ConvertTypeUnknown);
++        if (!writer) {
++            return make_ret(Err::ConvertTypeUnknown);
++        }
++        return convertScoreParts(writer, notationProject->masterNotation(), out);
+     }
+ 
+     // use a extension for convert
+@@ -193,8 +249,6 @@ Ret ConverterController::fileConvert(const muse::io::path_t& in, const muse::io:
+         }
+     }
+ 
+-    globalContext()->setCurrentProject(nullptr);
+-
+     return ret;
+ }
+ 
+@@ -220,17 +274,28 @@ Ret ConverterController::convertScoreParts(const muse::io::path_t& in, const mus
+         return make_ret(Err::InFileFailedLoad);
+     }
+ 
++    DEFER {
++        QPixmapCache::clear();
++    };
++
++    return convertScoreParts(writer, notationProject->masterNotation(), out);
++}
++
++Ret ConverterController::convertScoreParts(INotationWriterPtr writer, IMasterNotationPtr masterNotation,
++                                           const muse::io::path_t& out) const
++{
++    preparePartsForExport(masterNotation);
++    std::string suffix = io::suffix(out);
++
+     if (suffix == PDF_SUFFIX) {
+-        ret = convertScorePartsToPdf(writer, notationProject->masterNotation(), out);
++        return convertScorePartsToPdf(writer, masterNotation, out);
+     } else if (suffix == PNG_SUFFIX) {
+-        ret = convertScorePartsToPngs(writer, notationProject->masterNotation(), out);
++        return convertScorePartsToPngs(writer, masterNotation, out);
+     } else if (suffix == MP3_SUFFIX) {
+-        ret = convertScorePartsToMp3(writer, notationProject->masterNotation(), out);
+-    } else {
+-        ret = make_ret(Ret::Code::NotSupported);
++        return convertScorePartsToMp3(writer, masterNotation, out);
+     }
+ 
+-    return make_ret(Ret::Code::Ok);
++    return make_ret(Ret::Code::NotSupported);
+ }
+ 
+ RetVal<ConverterController::BatchJob> ConverterController::parseBatchJob(const muse::io::path_t& batchJobFile) const
+@@ -397,8 +462,9 @@ Ret ConverterController::convertScorePartsToPdf(INotationWriterPtr writer, IMast
+         notations.push_back(e->notation());
+     }
+ 
++    std::unordered_map<std::string, int> seen;
+     for (size_t i = 0; i < notations.size(); ++i) {
+-        QString partName = notations[i]->name();
++        QString partName = uniquePartName(seen, notations[i]->name(), i);
+         QString baseName = QString::fromStdString(io::completeBasename(out).toStdString());
+         muse::io::path_t partOut = io::dirpath(out) + "/" + baseName.replace("*", partName).toStdString() + ".pdf";
+ 
+@@ -433,8 +499,9 @@ Ret ConverterController::convertScorePartsToPngs(INotationWriterPtr writer, mu::
+         notations.push_back(e->notation());
+     }
+ 
++    std::unordered_map<std::string, int> seen;
+     for (size_t i = 0; i < notations.size(); i++) {
+-        QString partName = notations[i]->name();
++        QString partName = uniquePartName(seen, notations[i]->name(), i);
+         QString baseName = QString::fromStdString(io::completeBasename(out).toStdString());
+         muse::io::path_t pngFilePath = io::dirpath(out) + "/" + baseName.replace("*", partName).toStdString() + ".png";
+         Ret ret2 = convertPageByPage(writer, notations[i], pngFilePath);
+diff --git a/src/converter/internal/convertercontroller.h b/src/converter/internal/convertercontroller.h
+index bf43aff..1e5a755 100644
+--- a/src/converter/internal/convertercontroller.h
++++ b/src/converter/internal/convertercontroller.h
+@@ -93,6 +93,9 @@ private:
+                           const muse::String& soundProfile = muse::String(),
+                           const muse::UriQuery& extensionUri = muse::UriQuery(), const std::optional<notation::TransposeOptions>& transposeOptions = std::nullopt);
+ 
++    muse::Ret convertScoreParts(project::INotationWriterPtr writer, notation::IMasterNotationPtr masterNotation,
++                                const muse::io::path_t& out) const;
++
+     muse::Ret convertByExtension(project::INotationWriterPtr writer, notation::INotationPtr notation, const muse::io::path_t& out,
+                                  const muse::UriQuery& extensionUri);
+     bool isConvertPageByPage(const std::string& suffix) const;

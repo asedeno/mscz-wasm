@@ -54,23 +54,26 @@ createMscoreCli({
       const NODEFS = Module.NODEFS;
       const ENV = Module.ENV;
 
-      ensureMemDir(FS, '/__ms45_home');
+      ensureMemDir(FS, '/__ms4_home');
       if (ENV) {
-        ENV.HOME = '/__ms45_home';
-        ENV.XDG_CONFIG_HOME = '/__ms45_home/.config';
-        ENV.XDG_DATA_HOME = '/__ms45_home/.local/share';
-        ENV.XDG_CACHE_HOME = '/__ms45_home/.cache';
+        ENV.HOME = '/__ms4_home';
+        ENV.XDG_CONFIG_HOME = '/__ms4_home/.config';
+        ENV.XDG_DATA_HOME = '/__ms4_home/.local/share';
+        ENV.XDG_CACHE_HOME = '/__ms4_home/.cache';
         ENV.QT_QPA_PLATFORM = 'headless';
         ENV.PWD = hostCwd;
-        if (grayscale || process.env.MS45_PNG_GRAYSCALE === '1') {
-          ENV.MS45_PNG_GRAYSCALE = '1';
+        if (grayscale || process.env.MS4_PNG_GRAYSCALE === '1') {
+          ENV.MS4_PNG_GRAYSCALE = '1';
         }
         if (process.env.TMPDIR) {
           ENV.TMPDIR = process.env.TMPDIR;
         }
+        if (process.env.QT_QPA_FONTDIR) {
+          ENV.QT_QPA_FONTDIR = process.env.QT_QPA_FONTDIR;
+        }
       }
 
-      const skip = new Set(['dev', 'proc', 'sys', '__ms45_home']);
+      const skip = new Set(['dev', 'proc', 'sys', '__ms4_home']);
       if (process.platform !== 'win32') {
         for (const entry of fs.readdirSync('/')) {
           if (skip.has(entry)) continue;

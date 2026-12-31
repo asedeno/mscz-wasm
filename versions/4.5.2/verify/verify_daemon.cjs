@@ -126,7 +126,7 @@ async function waitForDaemon(sock, timeoutMs = 10000) {
     const entries2 = parseTar(r2.body);
     assert.ok(entries2.length >= 1);
     const ctTrans = entries2[0].data[25];
-    assert.ok(ctTrans === 3 || ctTrans === 4, `Expected transparent grayscale color_type 3 or 4, got ${ctTrans}`);
+    assert.equal(ctTrans, 3, `Expected transparent black-ink grayscale color_type=3, got ${ctTrans}`);
     console.log(`[PASS] Transparent grayscale PNG: ${entries2.length} full-score pages, color_type=${ctTrans}`);
 
     // 4. Reject invalid/corrupt .mscz cleanly without crashing worker

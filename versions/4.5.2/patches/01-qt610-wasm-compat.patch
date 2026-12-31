@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 diff --git a/buildscripts/cmake/DeclareModuleSetup.cmake b/buildscripts/cmake/DeclareModuleSetup.cmake
-index 8559101356..3c5df423ce 100644
+index 8559101..3c5df42 100644
 --- a/buildscripts/cmake/DeclareModuleSetup.cmake
 +++ b/buildscripts/cmake/DeclareModuleSetup.cmake
 @@ -107,11 +107,7 @@ macro(setup_module)
@@ -17,7 +17,7 @@ index 8559101356..3c5df423ce 100644
      if (MODULE_ALIAS)
          add_library(${MODULE_ALIAS} ALIAS ${MODULE})
 diff --git a/buildscripts/cmake/GetCompilerInfo.cmake b/buildscripts/cmake/GetCompilerInfo.cmake
-index 864a707b91..e70f154cc6 100644
+index 864a707..e70f154 100644
 --- a/buildscripts/cmake/GetCompilerInfo.cmake
 +++ b/buildscripts/cmake/GetCompilerInfo.cmake
 @@ -29,6 +29,7 @@ include(GetPlatformInfo)
@@ -29,7 +29,7 @@ index 864a707b91..e70f154cc6 100644
  
  elseif (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
 diff --git a/buildscripts/cmake/GetPlatformInfo.cmake b/buildscripts/cmake/GetPlatformInfo.cmake
-index cd2ab51ac5..83ef92dc1a 100644
+index cd2ab51..83ef92d 100644
 --- a/buildscripts/cmake/GetPlatformInfo.cmake
 +++ b/buildscripts/cmake/GetPlatformInfo.cmake
 @@ -36,6 +36,12 @@ else()
@@ -46,7 +46,7 @@ index cd2ab51ac5..83ef92dc1a 100644
  # based on QT5 processor detection code
  # qtbase/blobs/master/src/corelib/global/qprocessordetection.h
 diff --git a/buildscripts/cmake/SetupBuildEnvironment.cmake b/buildscripts/cmake/SetupBuildEnvironment.cmake
-index b34e48f4b9..f596a407e1 100644
+index b34e48f..f596a40 100644
 --- a/buildscripts/cmake/SetupBuildEnvironment.cmake
 +++ b/buildscripts/cmake/SetupBuildEnvironment.cmake
 @@ -94,24 +94,18 @@ if(CC_IS_MINGW)
@@ -85,10 +85,10 @@ index b34e48f4b9..f596a407e1 100644
  # Warnings
  include(SetupCompileWarnings)
 diff --git a/buildscripts/cmake/SetupQt6.cmake b/buildscripts/cmake/SetupQt6.cmake
-index ba2b58d2bb..8dfc37cfb9 100644
+index ba2b58d..51ed212 100644
 --- a/buildscripts/cmake/SetupQt6.cmake
 +++ b/buildscripts/cmake/SetupQt6.cmake
-@@ -1,98 +1,82 @@
+@@ -1,98 +1,78 @@
 +# SPDX-License-Identifier: GPL-3.0-only
 +# MuseScore-Studio-CLA-applies
  
@@ -186,10 +186,7 @@ index ba2b58d2bb..8dfc37cfb9 100644
 -    list(APPEND QT_INCLUDES ${Qt6${_component}_INCLUDE_DIRS})
 -    add_definitions(${Qt6${_component}_DEFINITIONS})
 -endforeach()
-+if (OS_IS_WASM)
-+    set(QT_WASM_EXTRA_EXPORTED_METHODS ccall,HEAPU8)
-+endif()
- 
+-
 -include_directories(${QT_INCLUDES})
 +find_package(Qt6 6.2 REQUIRED COMPONENTS ${qt_components})
  
@@ -240,7 +237,7 @@ index ba2b58d2bb..8dfc37cfb9 100644
 +    list(APPEND QT_LIBRARIES all_qml_plugins)
 +endif()
 diff --git a/src/engraving/api/v1/util.cpp b/src/engraving/api/v1/util.cpp
-index d10ed9045c..23b6df7da9 100644
+index d10ed90..23b6df7 100644
 --- a/src/engraving/api/v1/util.cpp
 +++ b/src/engraving/api/v1/util.cpp
 @@ -140,16 +140,25 @@ int FileIO::modifiedTime()
@@ -270,7 +267,7 @@ index d10ed9045c..23b6df7da9 100644
  
  //---------------------------------------------------------
 diff --git a/src/engraving/api/v1/util.h b/src/engraving/api/v1/util.h
-index 0586020d32..fb03e0d9f5 100644
+index 0586020..fb03e0d 100644
 --- a/src/engraving/api/v1/util.h
 +++ b/src/engraving/api/v1/util.h
 @@ -24,7 +24,9 @@
@@ -315,7 +312,7 @@ index 0586020d32..fb03e0d9f5 100644
  //---------------------------------------------------------
  //   @@ ScoreView
 diff --git a/src/framework/CMakeLists.txt b/src/framework/CMakeLists.txt
-index cef41f2f26..6bf76eb676 100644
+index cef41f2..6bf76eb 100644
 --- a/src/framework/CMakeLists.txt
 +++ b/src/framework/CMakeLists.txt
 @@ -70,7 +70,9 @@ endif()
@@ -330,7 +327,7 @@ index cef41f2f26..6bf76eb676 100644
  
  if (MUSE_MODULE_NETWORK)
 diff --git a/src/framework/cmake/MuseDeclareOptions.cmake b/src/framework/cmake/MuseDeclareOptions.cmake
-index 5c3b4a2221..1ae8847f8a 100644
+index 5c3b4a2..1ae8847 100644
 --- a/src/framework/cmake/MuseDeclareOptions.cmake
 +++ b/src/framework/cmake/MuseDeclareOptions.cmake
 @@ -21,6 +21,7 @@ declare_muse_module_opt(CLOUD ON)
@@ -342,7 +339,7 @@ index 5c3b4a2221..1ae8847f8a 100644
  option(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_HANDLER_PATH "Path to custom crashpad_handler executable (optional)" "")
  set(MUSE_MODULE_DIAGNOSTICS_CRASHREPORT_URL "" CACHE STRING "URL where to send crash reports")
 diff --git a/src/framework/cmake/MuseModules.cmake b/src/framework/cmake/MuseModules.cmake
-index 2654aa0fb3..e0dda15e36 100644
+index 2654aa0..e0dda15 100644
 --- a/src/framework/cmake/MuseModules.cmake
 +++ b/src/framework/cmake/MuseModules.cmake
 @@ -7,6 +7,7 @@ set(MUSE_FRAMEWORK_MODULES
@@ -354,7 +351,7 @@ index 2654aa0fb3..e0dda15e36 100644
      EXTENSIONS
      GLOBAL
 diff --git a/src/framework/cmake/muse_framework_config.h.in b/src/framework/cmake/muse_framework_config.h.in
-index a3e7da9d9e..14129652b2 100644
+index a3e7da9..1412965 100644
 --- a/src/framework/cmake/muse_framework_config.h.in
 +++ b/src/framework/cmake/muse_framework_config.h.in
 @@ -60,6 +60,8 @@
@@ -367,7 +364,7 @@ index a3e7da9d9e..14129652b2 100644
  #cmakedefine MUSE_MODULE_DRAW_TESTS 1
  #cmakedefine MUSE_MODULE_DRAW_API 1
 diff --git a/src/framework/draw/cmake/SetupHarfBuzz.cmake b/src/framework/draw/cmake/SetupHarfBuzz.cmake
-index bfaedbf1e5..791c1adeb8 100644
+index bfaedbf..791c1ad 100644
 --- a/src/framework/draw/cmake/SetupHarfBuzz.cmake
 +++ b/src/framework/draw/cmake/SetupHarfBuzz.cmake
 @@ -37,7 +37,7 @@ endif()
@@ -380,94 +377,50 @@ index bfaedbf1e5..791c1adeb8 100644
  set(local_path ${PROJECT_BINARY_DIR}/_deps/harfbuzz)
  if (NOT EXISTS ${local_path}/harfbuzz.cmake)
 diff --git a/src/framework/global/concurrency/concurrent.h b/src/framework/global/concurrency/concurrent.h
-index bf438d1afa..5c5c3680b1 100644
+index bf438d1..78a39ab 100644
 --- a/src/framework/global/concurrency/concurrent.h
 +++ b/src/framework/global/concurrency/concurrent.h
-@@ -23,7 +23,7 @@
+@@ -23,7 +23,9 @@
  #ifndef MUSE_GLOBAL_CONCURRENT_H
  #define MUSE_GLOBAL_CONCURRENT_H
  
 -#ifndef NO_QT_SUPPORT
++#include <utility>
++
 +#if !defined(NO_QT_SUPPORT) && !defined(Q_OS_WASM)
  #include <QtConcurrent>
  #endif
  
-@@ -37,45 +37,73 @@ public:
+@@ -33,7 +35,19 @@ namespace muse {
+ class Concurrent
+ {
+ public:
++#ifdef Q_OS_WASM
++    template<typename Functor>
++    static void run(Functor functor)
++    {
++        functor();
++    }
+ 
++    template<typename Class, typename Fn, typename... Args>
++    static void run(Class* object, Fn fn, Args&&... args)
++    {
++        (object->*fn)(std::forward<Args>(args)...);
++    }
++#else
      template<typename Functor>
      static void run(Functor functor)
      {
-+#ifdef Q_OS_WASM
-+        functor();
-+#else
-         UNUSED(QtConcurrent::run(functor));
-+#endif
-     }
- 
-     // not const object, not const fn
-     template<typename Class>
-     static void run(Class* object, void (Class::* fn)())
+@@ -77,6 +91,7 @@ public:
      {
-+#ifdef Q_OS_WASM
-+        (object->*fn)();
-+#else
-         UNUSED(QtConcurrent::run(fn, object));
-+#endif
-     }
- 
-     template<typename Class, typename Param1, typename Arg1>
-     static void run(Class* object, void (Class::* fn)(Param1), const Arg1& arg1)
-     {
-+#ifdef Q_OS_WASM
-+        (object->*fn)(arg1);
-+#else
-         UNUSED(QtConcurrent::run(object, fn, arg1));
-+#endif
-     }
- 
-     template<typename Class, typename Param1, typename Arg1, typename Param2, typename Arg2>
-     static void run(Class* object, void (Class::* fn)(Param1, Param2), const Arg1& arg1, const Arg2& arg2)
-     {
-+#ifdef Q_OS_WASM
-+        (object->*fn)(arg1, arg2);
-+#else
          UNUSED(QtConcurrent::run(fn, object, arg1, arg2));
-+#endif
      }
- 
-     // not const object, const fn
-     template<typename Class>
-     static void run(Class* object, void (Class::* fn)() const)
-     {
-+#ifdef Q_OS_WASM
-+        (object->*fn)();
-+#else
-         UNUSED(QtConcurrent::run(fn, object));
 +#endif
-     }
- 
-     template<typename Class, typename Param1, typename Arg1>
-     static void run(Class* object, void (Class::* fn)(Param1) const, const Arg1& arg1)
-     {
-+#ifdef Q_OS_WASM
-+        (object->*fn)(arg1);
-+#else
-         UNUSED(QtConcurrent::run(object, fn, arg1));
-+#endif
-     }
- 
-     template<typename Class, typename Param1, typename Arg1, typename Param2, typename Arg2>
-     static void run(Class* object, void (Class::* fn)(Param1, Param2) const, const Arg1& arg1, const Arg2& arg2)
-     {
-+#ifdef Q_OS_WASM
-+        (object->*fn)(arg1, arg2);
-+#else
-         UNUSED(QtConcurrent::run(fn, object, arg1, arg2));
-+#endif
-     }
  };
  }
+ 
 diff --git a/src/framework/global/globalmodule.cpp b/src/framework/global/globalmodule.cpp
-index 2ddc6dda61..e7d9fe106d 100644
+index 2ddc6dd..e7d9fe1 100644
 --- a/src/framework/global/globalmodule.cpp
 +++ b/src/framework/global/globalmodule.cpp
 @@ -145,6 +145,7 @@ void GlobalModule::onPreInit(const IApplication::RunMode& mode)
@@ -489,7 +442,7 @@ index 2ddc6dda61..e7d9fe106d 100644
      if (m_loggerLevel) {
          logger->setLevel(m_loggerLevel.value());
 diff --git a/src/framework/global/internal/baseapplication.cpp b/src/framework/global/internal/baseapplication.cpp
-index 9ca4a9158d..5ee50d26da 100644
+index 9ca4a91..5ee50d2 100644
 --- a/src/framework/global/internal/baseapplication.cpp
 +++ b/src/framework/global/internal/baseapplication.cpp
 @@ -23,8 +23,10 @@
@@ -513,7 +466,7 @@ index 9ca4a9158d..5ee50d26da 100644
  
      // NOTE: remove the first argument - the program name
 diff --git a/src/framework/global/internal/globalconfiguration.cpp b/src/framework/global/internal/globalconfiguration.cpp
-index 21b32009d8..05b4ca4439 100644
+index 21b3200..05b4ca4 100644
 --- a/src/framework/global/internal/globalconfiguration.cpp
 +++ b/src/framework/global/internal/globalconfiguration.cpp
 @@ -75,7 +75,7 @@ QString GlobalConfiguration::resolveAppDataPath() const
@@ -526,7 +479,7 @@ index 21b32009d8..05b4ca4439 100644
      // Try relative path (needed for portable AppImage and non-standard installations)
      QDir dir(QCoreApplication::applicationDirPath() + QString("/../share/" MUSE_APP_INSTALL_NAME));
 diff --git a/src/framework/global/internal/process.cpp b/src/framework/global/internal/process.cpp
-index 4b2f97c181..d7ae592985 100644
+index 4b2f97c..d7ae592 100644
 --- a/src/framework/global/internal/process.cpp
 +++ b/src/framework/global/internal/process.cpp
 @@ -21,7 +21,9 @@
@@ -565,7 +518,7 @@ index 4b2f97c181..d7ae592985 100644
 +#endif
  }
 diff --git a/src/framework/stubs/tours/toursservicestub.h b/src/framework/stubs/tours/toursservicestub.h
-index a180b1c053..84f9db3c95 100644
+index a180b1c..84f9db3 100644
 --- a/src/framework/stubs/tours/toursservicestub.h
 +++ b/src/framework/stubs/tours/toursservicestub.h
 @@ -28,6 +28,7 @@ namespace muse::tours {
@@ -576,26 +529,8 @@ index a180b1c053..84f9db3c95 100644
      void onEvent(const String& eventCode) override;
  };
  }
-diff --git a/src/framework/ui/graphicsapiprovider.cpp b/src/framework/ui/graphicsapiprovider.cpp
-index 32f47b55f4..207216bc34 100644
---- a/src/framework/ui/graphicsapiprovider.cpp
-+++ b/src/framework/ui/graphicsapiprovider.cpp
-@@ -63,6 +63,13 @@ static const std::vector<GraphicsApi > ALLOWED_APIS = {
- };
- #endif
- 
-+#ifdef Q_OS_WASM
-+static const std::vector<GraphicsApi > ALLOWED_APIS = {
-+    GraphicsApi::OpenGL,
-+    GraphicsApi::Software
-+};
-+#endif
-+
- static const std::vector<std::string> BAD_MESSAGES = {
-     "Failed to build graphics pipeline state",
-     "Failed to create RHI",
 diff --git a/src/notation/view/widgets/exampleview.cpp b/src/notation/view/widgets/exampleview.cpp
-index 4c205e8c6b..637c6ab50d 100644
+index 4c205e8..637c6ab 100644
 --- a/src/notation/view/widgets/exampleview.cpp
 +++ b/src/notation/view/widgets/exampleview.cpp
 @@ -56,6 +56,7 @@ ExampleView::ExampleView(QWidget* parent)
@@ -658,7 +593,7 @@ index 4c205e8c6b..637c6ab50d 100644
  void ExampleView::wheelEvent(QWheelEvent* event)
  {
 diff --git a/src/notation/view/widgets/exampleview.h b/src/notation/view/widgets/exampleview.h
-index 1199b48f59..cd38e7006c 100644
+index 1199b48..cd38e70 100644
 --- a/src/notation/view/widgets/exampleview.h
 +++ b/src/notation/view/widgets/exampleview.h
 @@ -23,10 +23,12 @@
@@ -712,3 +647,16 @@ index 1199b48f59..cd38e7006c 100644
  }
  
  #endif // MU_NOTATION_EXAMPLEVIEW_H
+diff --git a/src/palette/view/widgets/specialcharactersdialog.cpp b/src/palette/view/widgets/specialcharactersdialog.cpp
+index 2fe07bd..96c0f69 100644
+--- a/src/palette/view/widgets/specialcharactersdialog.cpp
++++ b/src/palette/view/widgets/specialcharactersdialog.cpp
+@@ -712,7 +712,7 @@ void SpecialCharactersDialog::populateUnicode()
+         std::shared_ptr<FSymbol> fs = std::make_shared<FSymbol>(gpaletteScore->dummy());
+         fs->setCode(code);
+         fs->setFont(m_font);
+-        m_pUnicode->appendElement(fs, QString("0x%1").arg(code, 5, 16, QLatin1Char('0')));
++        m_pUnicode->appendElement(fs, QString("0x%1").arg(static_cast<int>(code), 5, 16, u'0'));
+     }
+ }
+ 

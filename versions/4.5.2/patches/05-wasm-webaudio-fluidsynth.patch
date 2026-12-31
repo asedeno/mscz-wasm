@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 diff --git a/src/framework/audio/CMakeLists.txt b/src/framework/audio/CMakeLists.txt
-index 3efcbeb488..3ae1a1f831 100644
+index 3efcbeb..3ae1a1f 100644
 --- a/src/framework/audio/CMakeLists.txt
 +++ b/src/framework/audio/CMakeLists.txt
 @@ -214,7 +214,13 @@ set(MODULE_SRC
@@ -19,7 +19,7 @@ index 3efcbeb488..3ae1a1f831 100644
  add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/thirdparty/fluidsynth fluidsynth)
  
 diff --git a/src/framework/audio/internal/audioconfiguration.cpp b/src/framework/audio/internal/audioconfiguration.cpp
-index 6cf4681f60..13b0b343c1 100644
+index 6cf4681..13b0b34 100644
 --- a/src/framework/audio/internal/audioconfiguration.cpp
 +++ b/src/framework/audio/internal/audioconfiguration.cpp
 @@ -58,7 +58,7 @@ void AudioConfiguration::init()
@@ -73,7 +73,7 @@ index 6cf4681f60..13b0b343c1 100644
  
  async::Channel<io::paths_t> AudioConfiguration::soundFontDirectoriesChanged() const
 diff --git a/src/framework/audio/internal/audiosanitizer.cpp b/src/framework/audio/internal/audiosanitizer.cpp
-index a8320f75a7..5d02ea4323 100644
+index a8320f7..5d02ea4 100644
 --- a/src/framework/audio/internal/audiosanitizer.cpp
 +++ b/src/framework/audio/internal/audiosanitizer.cpp
 @@ -43,7 +43,11 @@ std::thread::id AudioSanitizer::mainThread()
@@ -101,7 +101,7 @@ index a8320f75a7..5d02ea4323 100644
 +#endif
  }
 diff --git a/src/framework/audio/internal/audiothread.cpp b/src/framework/audio/internal/audiothread.cpp
-index 6a297c078d..537c847f61 100644
+index 6a297c0..537c847 100644
 --- a/src/framework/audio/internal/audiothread.cpp
 +++ b/src/framework/audio/internal/audiothread.cpp
 @@ -46,11 +46,31 @@ static uint64_t toWinTime(const msecs_t msecs)
@@ -160,7 +160,7 @@ index 6a297c078d..537c847f61 100644
  }
  
 diff --git a/src/framework/audio/internal/audiothread.h b/src/framework/audio/internal/audiothread.h
-index a6e3773fbe..d998ed0041 100644
+index a6e3773..d998ed0 100644
 --- a/src/framework/audio/internal/audiothread.h
 +++ b/src/framework/audio/internal/audiothread.h
 @@ -46,6 +46,10 @@ public:
@@ -175,10 +175,10 @@ index a6e3773fbe..d998ed0041 100644
      void main();
  
 diff --git a/src/framework/audio/internal/platform/web/webaudiodriver.cpp b/src/framework/audio/internal/platform/web/webaudiodriver.cpp
-index 8d1b6f5191..725c812f96 100644
+index 8d1b6f5..2241c05 100644
 --- a/src/framework/audio/internal/platform/web/webaudiodriver.cpp
 +++ b/src/framework/audio/internal/platform/web/webaudiodriver.cpp
-@@ -1,79 +1,148 @@
+@@ -1,160 +1,220 @@
 -/*
 - * SPDX-License-Identifier: GPL-3.0-only
 - * MuseScore-CLA-applies
@@ -204,7 +204,6 @@ index 8d1b6f5191..725c812f96 100644
  #include "webaudiodriver.h"
 -#include "log.h"
  
-+#include <cmath>
 +#include <cstring>
  #include <emscripten.h>
 -#include <emscripten/val.h>
@@ -240,11 +239,7 @@ index 8d1b6f5191..725c812f96 100644
 +        window.__ms45Audio = {
 +            ctx: null,
 +            nextPlayTime: 0,
-+            chunks: 0,
-+            nonSilentChunks: 0,
-+            peakRms: 0,
 +            sampleRate: preferredSampleRate || 48000,
-+            state: 'uninitialized'
 +        };
      }
 -    if (buffer.size() != sampleCount) {
@@ -252,10 +247,14 @@ index 8d1b6f5191..725c812f96 100644
 +    const st = window.__ms45Audio;
 +    const AudioCtx = window.AudioContext || window.webkitAudioContext;
 +    if (!AudioCtx) {
-+        st.state = 'unsupported';
 +        return st.sampleRate;
      }
 -    format->callback(nullptr, reinterpret_cast<uint8_t*>(buffer.data()), bytes);
+-
+-    for (int j = 0; j < channels; ++j) {
+-        let channelData = sampleBuffer.call<val>("getChannelData", j);
+-        for (int i = 0; i < length; ++i) {
+-            channelData.set(i, buffer[i * channels + j]);
 +    if (!st.ctx) {
 +        try {
 +            st.ctx = new AudioCtx();
@@ -269,22 +268,12 @@ index 8d1b6f5191..725c812f96 100644
 +    if (st.ctx.state === 'suspended') {
 +        st.ctx.resume().catch(() => {});
 +    }
-+    st.state = st.ctx.state;
-+    window.__ms45AudioStats = {
-+        chunks: st.chunks,
-+        nonSilentChunks: st.nonSilentChunks,
-+        peakRms: st.peakRms,
-+        sampleRate: st.sampleRate,
-+        state: st.state
-+    };
 +    return st.sampleRate;
 +});
 +
 +EM_JS(double, js_webaudio_queued_ahead_sec, (), {
 +    const st = window.__ms45Audio;
-+    if (!st || !st.ctx) return 999.0;
-+    st.state = st.ctx.state;
-+    if (st.ctx.state !== 'running') return 999.0;
++    if (!st || !st.ctx || st.ctx.state !== 'running') return 999.0;
 +    const now = st.ctx.currentTime;
 +    if (st.nextPlayTime < now) {
 +        st.nextPlayTime = now + 0.02;
@@ -295,38 +284,17 @@ index 8d1b6f5191..725c812f96 100644
 +EM_JS(void, js_webaudio_enqueue_interleaved, (const float* ptr, int frames, int channels), {
 +    const st = window.__ms45Audio;
 +    if (!st || !st.ctx || st.ctx.state !== 'running' || frames <= 0 || channels <= 0) return;
- 
--    for (int j = 0; j < channels; ++j) {
--        let channelData = sampleBuffer.call<val>("getChannelData", j);
--        for (int i = 0; i < length; ++i) {
--            channelData.set(i, buffer[i * channels + j]);
++
 +    const ctx = st.ctx;
 +    const buf = ctx.createBuffer(channels, frames, ctx.sampleRate);
 +    const base = ptr >> 2;
-+    let sumSq = 0;
 +    for (let ch = 0; ch < channels; ++ch) {
 +        const dst = buf.getChannelData(ch);
 +        for (let i = 0; i < frames; ++i) {
-+            const s = HEAPF32[base + i * channels + ch];
-+            dst[i] = s;
-+            sumSq += s * s;
++            dst[i] = HEAPF32[base + i * channels + ch];
          }
      }
 -}
-+    const rms = Math.sqrt(sumSq / (frames * channels));
-+    st.chunks++;
-+    if (rms > 1e-5) {
-+        st.nonSilentChunks++;
-+        if (rms > st.peakRms) st.peakRms = rms;
-+    }
-+    st.state = ctx.state;
-+    window.__ms45AudioStats = {
-+        chunks: st.chunks,
-+        nonSilentChunks: st.nonSilentChunks,
-+        peakRms: st.peakRms,
-+        sampleRate: st.sampleRate,
-+        state: st.state
-+    };
  
 -EM_BOOL mouseCallback(int eventType, const EmscriptenMouseEvent* e, void* userData)
 -{
@@ -341,6 +309,11 @@ index 8d1b6f5191..725c812f96 100644
      }
 -    return true;
 -}
+-}
+-EMSCRIPTEN_BINDINGS(events)
+-{
+-    function("audioCallback", web::audioCallback);
+-}
 +    src.start(st.nextPlayTime);
 +    st.nextPlayTime += frames / ctx.sampleRate;
 +});
@@ -350,7 +323,6 @@ index 8d1b6f5191..725c812f96 100644
 +    if (!st || !st.ctx) return;
 +    if (running) st.ctx.resume().catch(() => {});
 +    else st.ctx.suspend().catch(() => {});
-+    st.state = st.ctx.state;
 +});
 +
 +EM_JS(void, js_webaudio_close, (), {
@@ -358,32 +330,24 @@ index 8d1b6f5191..725c812f96 100644
 +    if (st && st.ctx) {
 +        st.ctx.close().catch(() => {});
 +        st.ctx = null;
-+        st.state = 'closed';
 +    }
 +});
 +
 +} // namespace
-+
-+WebAudioDriver::WebAudioDriver()
-+{
+ 
+ WebAudioDriver::WebAudioDriver()
+ {
 +    g_driver = this;
  }
--EMSCRIPTEN_BINDINGS(events)
-+
+ 
+-std::string WebAudioDriver::name() const
 +WebAudioDriver::~WebAudioDriver()
  {
--    function("audioCallback", web::audioCallback);
+-    return "MUAUDIO(WEB)";
 +    if (g_driver == this) {
 +        g_driver = nullptr;
 +    }
  }
- 
--WebAudioDriver::WebAudioDriver()
-+void WebAudioDriver::init()
- {
- }
- 
-@@ -84,40 +153,83 @@ std::string WebAudioDriver::name() const
  
  bool WebAudioDriver::open(const Spec& spec, Spec* activeSpec)
  {
@@ -424,14 +388,18 @@ index 8d1b6f5191..725c812f96 100644
 +        *activeSpec = m_activeSpec;
      }
 -    web::buffer.resize(spec.samples * spec.channels, 0.f);
--
+ 
 -    audioNode.set("onaudioprocess", val::module_property("audioCallback"));
 -    audioNode.call<val>("connect", web::context["destination"]);
- 
+-
 -    emscripten_set_mousedown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, true, web::mouseCallback);
      m_opened = true;
 -    return m_opened;
-+
+-}
+ 
+-void WebAudioDriver::close()
+-{
+-    web::context.call<val>("close");
 +    emscripten_set_timeout_loop([](double, void* ud) -> EM_BOOL {
 +        auto* drv = reinterpret_cast<WebAudioDriver*>(ud);
 +        if (!drv || !drv->m_opened) {
@@ -445,10 +413,12 @@ index 8d1b6f5191..725c812f96 100644
 +           << " ch=" << int(m_activeSpec.channels)
 +           << " samples=" << m_activeSpec.samples;
 +    return true;
-+}
-+
+ }
+ 
+-bool WebAudioDriver::isOpened() const
 +void WebAudioDriver::pumpAudio()
-+{
+ {
+-    return m_opened;
 +    if (!m_opened || !m_activeSpec.callback) {
 +        return;
 +    }
@@ -466,10 +436,13 @@ index 8d1b6f5191..725c812f96 100644
 +        js_webaudio_enqueue_interleaved(m_interleaved.data(), frames, channels);
 +        ++safety;
 +    }
-+}
-+
+ }
+ 
+-std::string WebAudioDriver::outputDevice() const
 +void WebAudioDriver::startFromUserGesture()
-+{
+ {
+-    NOT_SUPPORTED;
+-    return "default";
 +    int sr = js_webaudio_ensure_context(g_driver ? static_cast<int>(g_driver->m_activeSpec.sampleRate) : 48000);
 +    if (g_driver && sr > 0 && static_cast<unsigned int>(sr) != g_driver->m_activeSpec.sampleRate) {
 +        g_driver->m_activeSpec.sampleRate = static_cast<unsigned int>(sr);
@@ -480,64 +453,20 @@ index 8d1b6f5191..725c812f96 100644
 +    }
  }
  
- void WebAudioDriver::close()
+-bool WebAudioDriver::selectOutputDevice(const std::string& name)
++void WebAudioDriver::close()
  {
--    web::context.call<val>("close");
+-    NOT_SUPPORTED;
+-    return false;
 +    m_opened = false;
 +    js_webaudio_close();
  }
  
- bool WebAudioDriver::isOpened() const
-@@ -125,36 +237,98 @@ bool WebAudioDriver::isOpened() const
-     return m_opened;
- }
- 
--std::string WebAudioDriver::outputDevice() const
-+const IAudioDriver::Spec& WebAudioDriver::activeSpec() const
-+{
-+    return m_activeSpec;
-+}
-+
-+AudioDeviceID WebAudioDriver::outputDevice() const
- {
--    NOT_SUPPORTED;
-     return "default";
- }
- 
--bool WebAudioDriver::selectOutputDevice(const std::string& name)
-+bool WebAudioDriver::selectOutputDevice(const AudioDeviceID&)
-+{
-+    return true;
-+}
-+
-+bool WebAudioDriver::resetToDefaultOutputDevice()
-+{
-+    return true;
-+}
-+
-+muse::async::Notification WebAudioDriver::outputDeviceChanged() const
-+{
-+    return m_outputDeviceChanged;
-+}
-+
-+AudioDeviceList WebAudioDriver::availableOutputDevices() const
- {
--    NOT_SUPPORTED;
-+    return { { "default", "WebAudio Output" } };
-+}
-+
-+muse::async::Notification WebAudioDriver::availableOutputDevicesChanged() const
-+{
-+    return m_availableDevicesChanged;
-+}
-+
-+unsigned int WebAudioDriver::outputDeviceBufferSize() const
-+{
-+    return m_activeSpec.samples ? m_activeSpec.samples : 2048;
-+}
-+
+-std::vector<std::string> WebAudioDriver::availableOutputDevices() const
 +bool WebAudioDriver::setOutputDeviceBufferSize(unsigned int bufferSize)
-+{
+ {
+-    NOT_SUPPORTED;
+-    return { "default" };
 +    if (bufferSize >= 256 && bufferSize <= 8192) {
 +        m_activeSpec.samples = static_cast<uint16_t>(bufferSize);
 +        m_interleaved.assign(static_cast<size_t>(m_activeSpec.samples) * m_activeSpec.channels, 0.0f);
@@ -545,47 +474,19 @@ index 8d1b6f5191..725c812f96 100644
 +        return true;
 +    }
 +    return false;
-+}
-+
-+muse::async::Notification WebAudioDriver::outputDeviceBufferSizeChanged() const
-+{
-+    return m_bufferSizeChanged;
-+}
-+
-+std::vector<unsigned int> WebAudioDriver::availableOutputDeviceBufferSizes() const
-+{
-+    return { 1024, 2048, 4096 };
-+}
-+
-+unsigned int WebAudioDriver::outputDeviceSampleRate() const
-+{
-+    return m_activeSpec.sampleRate ? m_activeSpec.sampleRate : 48000;
-+}
-+
+ }
+ 
+-async::Notification WebAudioDriver::availableOutputDevicesChanged() const
 +bool WebAudioDriver::setOutputDeviceSampleRate(unsigned int sampleRate)
-+{
+ {
+-    NOT_SUPPORTED;
+-    return async::Notification();
 +    if (sampleRate >= 22050 && sampleRate <= 192000) {
 +        m_activeSpec.sampleRate = sampleRate;
 +        m_sampleRateChanged.notify();
 +        return true;
 +    }
-     return false;
- }
- 
--std::vector<std::string> WebAudioDriver::availableOutputDevices() const
-+muse::async::Notification WebAudioDriver::outputDeviceSampleRateChanged() const
- {
--    NOT_SUPPORTED;
--    return { "default" };
-+    return m_sampleRateChanged;
- }
- 
--async::Notification WebAudioDriver::availableOutputDevicesChanged() const
-+std::vector<unsigned int> WebAudioDriver::availableOutputDeviceSampleRates() const
- {
--    NOT_SUPPORTED;
--    return async::Notification();
-+    return { outputDeviceSampleRate() };
++    return false;
  }
  
  void WebAudioDriver::resume()
@@ -600,7 +501,7 @@ index 8d1b6f5191..725c812f96 100644
 +    js_webaudio_set_state(0);
  }
 diff --git a/src/framework/audio/internal/platform/web/webaudiodriver.h b/src/framework/audio/internal/platform/web/webaudiodriver.h
-index 0192c204ba..34778cfd97 100644
+index 0192c20..8fd0ae9 100644
 --- a/src/framework/audio/internal/platform/web/webaudiodriver.h
 +++ b/src/framework/audio/internal/platform/web/webaudiodriver.h
 @@ -1,27 +1,7 @@
@@ -639,35 +540,37 @@ index 0192c204ba..34778cfd97 100644
  public:
      WebAudioDriver();
 +    ~WebAudioDriver() override;
-+
-+    void init() override;
  
-     std::string name() const override;
+-    std::string name() const override;
++    void init() override {}
++
++    std::string name() const override { return "MUAUDIO(WEB)"; }
      bool open(const Spec& spec, Spec* activeSpec) override;
      void close() override;
-     bool isOpened() const override;
+-    bool isOpened() const override;
++    bool isOpened() const override { return m_opened; }
 +
-+    const Spec& activeSpec() const override;
++    const Spec& activeSpec() const override { return m_activeSpec; }
 +
-+    AudioDeviceID outputDevice() const override;
-+    bool selectOutputDevice(const AudioDeviceID& id) override;
-+    bool resetToDefaultOutputDevice() override;
-+    async::Notification outputDeviceChanged() const override;
++    AudioDeviceID outputDevice() const override { return "default"; }
++    bool selectOutputDevice(const AudioDeviceID&) override { return true; }
++    bool resetToDefaultOutputDevice() override { return true; }
++    async::Notification outputDeviceChanged() const override { return m_outputDeviceChanged; }
 +
-+    AudioDeviceList availableOutputDevices() const override;
-+    async::Notification availableOutputDevicesChanged() const override;
++    AudioDeviceList availableOutputDevices() const override { return { { "default", "WebAudio Output" } }; }
++    async::Notification availableOutputDevicesChanged() const override { return m_availableDevicesChanged; }
 +
-+    unsigned int outputDeviceBufferSize() const override;
++    unsigned int outputDeviceBufferSize() const override { return m_activeSpec.samples ? m_activeSpec.samples : 2048; }
 +    bool setOutputDeviceBufferSize(unsigned int bufferSize) override;
-+    async::Notification outputDeviceBufferSizeChanged() const override;
++    async::Notification outputDeviceBufferSizeChanged() const override { return m_bufferSizeChanged; }
 +
-+    std::vector<unsigned int> availableOutputDeviceBufferSizes() const override;
++    std::vector<unsigned int> availableOutputDeviceBufferSizes() const override { return { 1024, 2048, 4096 }; }
 +
-+    unsigned int outputDeviceSampleRate() const override;
++    unsigned int outputDeviceSampleRate() const override { return m_activeSpec.sampleRate ? m_activeSpec.sampleRate : 48000; }
 +    bool setOutputDeviceSampleRate(unsigned int sampleRate) override;
-+    async::Notification outputDeviceSampleRateChanged() const override;
++    async::Notification outputDeviceSampleRateChanged() const override { return m_sampleRateChanged; }
 +
-+    std::vector<unsigned int> availableOutputDeviceSampleRates() const override;
++    std::vector<unsigned int> availableOutputDeviceSampleRates() const override { return { outputDeviceSampleRate() }; }
 +
      void resume() override;
      void suspend() override;
@@ -693,7 +596,7 @@ index 0192c204ba..34778cfd97 100644
 -
 -#endif // MUSE_AUDIO_WEBAUDIODRIVER_H
 diff --git a/src/framework/audio/internal/soundfontrepository.cpp b/src/framework/audio/internal/soundfontrepository.cpp
-index c2ff4a0661..a746d93cbe 100644
+index c2ff4a0..a746d93 100644
 --- a/src/framework/audio/internal/soundfontrepository.cpp
 +++ b/src/framework/audio/internal/soundfontrepository.cpp
 @@ -63,6 +63,8 @@ void SoundFontRepository::loadSoundFonts()
@@ -706,7 +609,7 @@ index c2ff4a0661..a746d93cbe 100644
  
  void SoundFontRepository::loadSoundFont(const SoundFontPath& path, const SoundFontsMap& oldSoundFonts)
 diff --git a/src/framework/audio/internal/synthesizers/fluidsynth/fluidsynth.cpp b/src/framework/audio/internal/synthesizers/fluidsynth/fluidsynth.cpp
-index 3213ba7b9c..59c154d20b 100644
+index 3213ba7..59c154d 100644
 --- a/src/framework/audio/internal/synthesizers/fluidsynth/fluidsynth.cpp
 +++ b/src/framework/audio/internal/synthesizers/fluidsynth/fluidsynth.cpp
 @@ -165,7 +165,7 @@ void FluidSynth::allNotesOff()
@@ -748,7 +651,7 @@ index 3213ba7b9c..59c154d20b 100644
  
      return ret == FLUID_OK;
 diff --git a/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/external/fluidsynthconfig.h b/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/external/fluidsynthconfig.h
-index 765c1ccdaa..739f626f40 100644
+index 765c1cc..739f626 100644
 --- a/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/external/fluidsynthconfig.h
 +++ b/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/external/fluidsynthconfig.h
 @@ -155,7 +155,12 @@
@@ -765,7 +668,7 @@ index 765c1ccdaa..739f626f40 100644
  /* Define to enable MidiShare driver */
  /* #undef MIDISHARE_SUPPORT */
 diff --git a/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/sfloader/fluid_sffile.c b/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/sfloader/fluid_sffile.c
-index 96d06ceae6..1e7eb4d891 100644
+index 96d06ce..1e7eb4d 100644
 --- a/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/sfloader/fluid_sffile.c
 +++ b/src/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/src/sfloader/fluid_sffile.c
 @@ -680,7 +680,7 @@ static int process_info(SFData *sf, int size)
@@ -905,7 +808,7 @@ index 96d06ceae6..1e7eb4d891 100644
  static int fluid_sffile_read_vorbis(SFData *sf, unsigned int start_byte, unsigned int end_byte, short **data)
  {
 diff --git a/src/framework/global/concurrency/taskscheduler.h b/src/framework/global/concurrency/taskscheduler.h
-index 0aa9432cb3..8bc63cefb2 100644
+index 0aa9432..8bc63ce 100644
 --- a/src/framework/global/concurrency/taskscheduler.h
 +++ b/src/framework/global/concurrency/taskscheduler.h
 @@ -44,16 +44,26 @@ class TaskScheduler
@@ -983,7 +886,7 @@ index 0aa9432cb3..8bc63cefb2 100644
  
      template<typename FuncT, typename ... ArgsT, typename ReturnT = std::invoke_result_t<std::decay_t<FuncT>, std::decay_t<ArgsT>...> >
 diff --git a/src/framework/global/threadutils.h b/src/framework/global/threadutils.h
-index 58a811b82a..bb7773d1dc 100644
+index 58a811b..bb7773d 100644
 --- a/src/framework/global/threadutils.h
 +++ b/src/framework/global/threadutils.h
 @@ -56,6 +56,9 @@ static bool setThreadPriority(std::thread& thread, ThreadPriority priority)

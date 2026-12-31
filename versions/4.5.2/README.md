@@ -15,7 +15,7 @@ Produces two targets from the same patched `v4.5.2` source tree:
      using `QFreeTypeFontDatabase` directly from `libQt6Gui.a`.
    - `mscore-cli` wrapper and pure-`MEMFS` streaming HTTP/UDS `mscore-daemon`
      (`POST /render` streaming `.mscz` in → POSIX.1-2001 PAX `.tar` out, native
-     zlib-9 8-bit grayscale PNG `color_type = 0 / 3 / 4`, vector `%PDF-1.4`,
+     zlib-9 8-bit grayscale PNG `color_type = 0 / 3`, vector `%PDF-1.4`,
      SVG, `meta.json`).
    - Idle coordinator RAM ~24 MB when scaled to zero (`--min-workers 0
      --idle-timeout-s <N>`), 0.0 MiB Wasm heap drift across 12-job multi-part
@@ -55,42 +55,52 @@ Environment toggles for `build.sh`:
 
 ---
 
-## Patch Breakdown
+## Wasm Sources & Patch Breakdown
+
+Wasm C++/QML modules, web host assets, and daemon entrypoint:
+
+- [`wasm-src/appshell_web/`](wasm-src/appshell_web/): WebAssembly `app-web`
+  AppShell module (`AppWindow.qml`, `Main.qml`, `AppMenuBar.qml`,
+  `NotationFrame.qml`, `AppMenuModel`, `NavigableAppMenuModel`,
+  `StartupScenario`).
+- [`wasm-src/webbridge/`](wasm-src/webbridge/): Emscripten `WebApi` /
+  `WebInteractive` bridge (score load/save, live theme overrides, custom
+  palettes, WebAudio startup, soundfont reload).
+- [`web/`](web/): Static browser host (`index.html`, `viewer.html`,
+  `distr/{muapi.js,muimpl.js,qtloader.js}`).
+- [`cli/wasm_share.qrc.in`](cli/wasm_share.qrc.in): Qt resource manifest
+  embedding `share/styles/*` and `share/instruments/*` into the Wasm binary.
+- [`../../shared/ms4-wasm/wasm_cli_daemon.cpp`](../../shared/ms4-wasm/wasm_cli_daemon.cpp):
+  Shared `GPL-3.0-only` MEMFS render daemon entrypoint (used by both 4.5.2 and
+  4.7.8).
+
+Patches applied to `v4.5.2`:
 
 - [`patches/01-qt610-wasm-compat.patch`](patches/01-qt610-wasm-compat.patch):
   Qt 6.10 / Emscripten 4.0.7 CMake & platform fixes (`QProcess`, `ExampleView`,
-  `ToursServiceStub`, `HarfBuzz` `muse_deps/legacy` URL, `SetupQt6.cmake`,
-  `concurrent.h`, `graphicsapiprovider.cpp`).
+  `SpecialCharactersDialog`, `ToursServiceStub`, `HarfBuzz` `muse_deps/legacy`
+  URL, `SetupQt6.cmake`, `concurrent.h`).
 - [`patches/02-native-grayscale-png.patch`](patches/02-native-grayscale-png.patch):
-  Native zlib-9 8-bit grayscale/gray+alpha PNG encoder (`pngwriter.cpp`).
-- [`patches/03-headless-cli-daemon.patch`](patches/03-headless-cli-daemon.patch):
-  Headless `wasm-cli` CMake target, `wasm_share.qrc` (`share/styles/*`,
-  `share/instruments/*`), single-load parts export + teardown + duplicate
-  part-name disambiguation, and persistent daemon entrypoint
-  (`wasm_cli_daemon.cpp`).
-- [`patches/04-app-web-backport.patch`](patches/04-app-web-backport.patch):
-  Backport of `4.6.5` `src/appshell_web` and `src/webbridge` onto `v4.5.2`'s
-  synchronous `IInteractive`, `INotationProject::saveComplited()`, in-place
-  Wasm `openProject()` / `SaveMode::Save` interception, `webapi_export.cpp`,
-  and `muapi.js` / `viewer.html`.
+  64-MP raster guard and Qt-native grayscale (`Format_Grayscale8` /
+  `Format_Indexed8` + `tRNS`, zlib-9) PNG export (`pngwriter.cpp`).
+- [`patches/03-wasm-cli-and-app-web-wiring.patch`](patches/03-wasm-cli-and-app-web-wiring.patch):
+  `wasm-cli` and `app-web` CMake configurations, external `wasm-src/` &
+  `shared/ms4-wasm/` wiring, `AppFactory`/`GuiApp`/`main.cpp` integration, and
+  converter single-load part export + duplicate part-name disambiguation.
+- [`patches/04-project-wasm-save-and-open.patch`](patches/04-project-wasm-save-and-open.patch):
+  `INotationProject::saveComplited()`, in-place Wasm `openProject()` /
+  `SaveMode::Save` interception, `File → New…` current-score close prompt, and
+  auto-opening all part tabs on load.
 - [`patches/05-wasm-webaudio-fluidsynth.patch`](patches/05-wasm-webaudio-fluidsynth.patch):
   Single-threaded `AudioThread`, `TaskScheduler`, `AudioSanitizer`,
   `AudioBufferSourceNode` `WebAudioDriver`, and FluidSynth
   `EXTERN_VORBIS_SUPPORT` SF3 decoder + null-safe `midiOutPort()`.
 - [`patches/06-web-ui-and-runtime-fixes.patch`](patches/06-web-ui-and-runtime-fixes.patch):
   `Braille`/`Workspace` stub `Q_INIT_RESOURCE`, `extensionsProvider()` null
-  guards, `AppMenuBar`/`MenuMetrics`/`StyledMenu` fixes, `PlaybackToolBar`
-  layout, `InteractiveProvider` fixes, and `viewer.html`/`muapi.js`
-  integration.
-- [`patches/07-wasm-theme-sync.patch`](patches/07-wasm-theme-sync.patch): Live
-  light/dark theme switching via `window.muapi.setTheme('dark' | 'light', custom?)`,
-  `?theme=dark|light`, and `postMessage({ type: 'mscz:setTheme', theme, custom? })`
-  (supporting optional `IUiConfiguration` theme style color/border overrides).
-- [`patches/08-wasm-file-new-and-menus.patch`](patches/08-wasm-file-new-and-menus.patch):
-  Prompts to close the current score in `File → New…` under `Q_OS_WASM`,
-  pre-opens all part tabs on project load, prunes dead `Edit → History`, and
-  triggers a browser `.mscz` download on standalone `File → Save` in
-  `viewer.html`.
+  guards, `MenuMetrics`/`StyledMenu`/`DialogView`/`PopupViewCloseController`,
+  `GraphicsApiProvider`, and `InteractiveProvider` fixes.
+- [`patches/07-wasm-wheel-zoom-steps.patch`](patches/07-wasm-wheel-zoom-steps.patch):
+  Finer browser trackpad/wheel zoom step scaling (`notationviewinputcontroller.cpp`).
 
 ---
 
@@ -156,10 +166,13 @@ node versions/4.5.2/verify/verify_daemon.cjs
 
 ## Licensing
 
-- Patches (`patches/*.patch`) and combined WebAssembly binaries
+- Patches (`patches/*.patch`), Wasm C++/QML modules (`wasm-src/`), the shared
+  daemon entrypoint (`../../shared/ms4-wasm/`), `web/` (`viewer.html`,
+  `index.html`, `distr/{muapi.js,muimpl.js,qtloader.js}` — with `qtloader.js`
+  Copyright (C) The Qt Company Ltd.), and combined WebAssembly binaries
   (`MuseScoreStudio.wasm`, `mscore-cli.wasm`) are distributed under
   **`GPL-3.0-only`** (`LICENSE.GPL`).
-- Standalone tooling in this directory (`build.sh`, `cli/mscore-cli`,
+- Standalone tooling in this directory (`build.sh`, `cli/`,
   `notices/generate_notices.py`, `verify/*.cjs`) and the shared QPA plugin
   (`../../shared/qheadless/`) are **`MIT`**-licensed (`LICENSE.MIT`).
 - `notices/generate_notices.py` writes `LICENSE.GPL`, `LICENSE.MIT`, and

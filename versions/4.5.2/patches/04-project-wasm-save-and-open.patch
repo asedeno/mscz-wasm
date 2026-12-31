@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: GPL-3.0-only
+diff --git a/src/project/inotationproject.h b/src/project/inotationproject.h
+index d839189..e1c1eaf 100644
+--- a/src/project/inotationproject.h
++++ b/src/project/inotationproject.h
+@@ -71,6 +71,7 @@ public:
+ 
+     virtual muse::Ret save(
+         const muse::io::path_t& path = muse::io::path_t(), SaveMode saveMode = SaveMode::Save, bool createBackup = true) = 0;
++    virtual muse::async::Channel<muse::io::path_t, SaveMode> saveComplited() const { return {}; }
+     virtual muse::Ret writeToDevice(QIODevice* device) = 0;
+ 
+     virtual ProjectMeta metaInfo() const = 0;
+diff --git a/src/project/internal/notationproject.cpp b/src/project/internal/notationproject.cpp
+index 1c52bbf..af7492f 100644
+--- a/src/project/internal/notationproject.cpp
++++ b/src/project/internal/notationproject.cpp
+@@ -489,6 +489,7 @@ Ret NotationProject::save(const muse::io::path_t& path, SaveMode saveMode, bool
+             if (saveMode != SaveMode::SaveCopy) {
+                 markAsSaved(savePath);
+             }
++            m_saveComplited.send(savePath, saveMode);
+         }
+ 
+         return ret;
+diff --git a/src/project/internal/notationproject.h b/src/project/internal/notationproject.h
+index c047672..60613a1 100644
+--- a/src/project/internal/notationproject.h
++++ b/src/project/internal/notationproject.h
+@@ -96,6 +96,7 @@ public:
+ 
+     muse::Ret save(
+         const muse::io::path_t& path = muse::io::path_t(), SaveMode saveMode = SaveMode::Save, bool createBackup = true) override;
++    muse::async::Channel<muse::io::path_t, SaveMode> saveComplited() const override { return m_saveComplited; }
+     muse::Ret writeToDevice(QIODevice* device) override;
+ 
+     ProjectMeta metaInfo() const override;
+@@ -135,6 +136,7 @@ private:
+     muse::io::path_t m_path;
+     muse::async::Notification m_pathChanged;
+     muse::async::Notification m_displayNameChanged;
++    muse::async::Channel<muse::io::path_t, SaveMode> m_saveComplited;
+ 
+     muse::async::Notification m_needSaveNotification;
+ 
+diff --git a/src/project/internal/projectactionscontroller.cpp b/src/project/internal/projectactionscontroller.cpp
+index 87954fb..aac450e 100644
+--- a/src/project/internal/projectactionscontroller.cpp
++++ b/src/project/internal/projectactionscontroller.cpp
+@@ -20,6 +20,9 @@
+  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+  */
+ #include "projectactionscontroller.h"
++#ifdef Q_OS_WASM
++#include <emscripten.h>
++#endif
+ 
+ #include <QBuffer>
+ #include <QEventLoop>
+@@ -229,6 +232,7 @@ Ret ProjectActionsController::openProject(const muse::io::path_t& givenPath, con
+         return make_ret(Ret::Code::UnknownError);
+     }
+ 
++#ifndef Q_OS_WASM
+     //! Step 2. If the project is already open in the current window, then just switch to showing the notation
+     if (isProjectOpened(actualPath)) {
+         return doFinishOpenProject();
+@@ -253,6 +257,11 @@ Ret ProjectActionsController::openProject(const muse::io::path_t& givenPath, con
+         multiInstancesProvider()->openNewAppInstance(args);
+         return make_ret(Ret::Code::Ok);
+     }
++#else
++    if (globalContext()->currentProject()) {
++        globalContext()->setCurrentProject(nullptr);
++    }
++#endif
+ 
+     //! Step 5. If it's a cloud project, download the latest version
+     if (configuration()->isCloudProject(actualPath) && !configuration()->isLegacyCloudProject(actualPath)) {
+@@ -388,7 +397,9 @@ muse::Ret ProjectActionsController::doOpenCloudProjectOffline(const muse::io::pa
+ 
+ Ret ProjectActionsController::doFinishOpenProject()
+ {
+-    extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_OPENED);
++    if (extensionsProvider()) {
++        extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_OPENED);
++    }
+ 
+     //! Show Tours & MuseSounds update if need
+     auto showToursAndMuseSoundsUpdate = [=](){
+@@ -652,6 +663,17 @@ void ProjectActionsController::newProject()
+     };
+ 
+     if (globalContext()->currentProject()) {
++#ifdef Q_OS_WASM
++        const int confirmed = EM_ASM_INT({
++            return (typeof window !== 'undefined' && typeof window.confirm === 'function')
++                ? (window.confirm("Close the current score and create a new one? Unsaved changes will be lost.") ? 1 : 0)
++                : 1;
++        });
++        if (!confirmed) {
++            return;
++        }
++        globalContext()->setCurrentProject(nullptr);
++#else
+         if (multiInstancesProvider()->isHasAppInstanceWithoutProject()) {
+             multiInstancesProvider()->activateWindowWithoutProject({ "file-new" });
+             return;
+@@ -660,12 +682,15 @@ void ProjectActionsController::newProject()
+         args << "--session-type" << "start-with-new";
+         multiInstancesProvider()->openNewAppInstance(args);
+         return;
++#endif
+     }
+ 
+     Ret ret = interactive()->open(NEW_SCORE_URI).ret;
+ 
+     if (ret) {
+-        extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_CREATED);
++        if (extensionsProvider()) {
++            extensionsProvider()->performPointAsync(EXEC_ONPOST_PROJECT_CREATED);
++        }
+ 
+         ret = doFinishOpenProject();
+     }
+@@ -719,10 +744,12 @@ bool ProjectActionsController::closeOpenedProject(bool quitApp)
+                 dispatcher()->dispatch("quit", ActionData::make_arg1<bool>(false));
+             });
+         } else {
++#ifndef Q_OS_WASM
+             Ret ret = openPageIfNeed(HOME_PAGE_URI);
+             if (!ret) {
+                 LOGE() << ret.toString();
+             }
++#endif
+         }
+     }
+ 
+@@ -731,6 +758,10 @@ bool ProjectActionsController::closeOpenedProject(bool quitApp)
+ 
+ IInteractive::Button ProjectActionsController::askAboutSavingScore(INotationProjectPtr project)
+ {
++#ifdef Q_OS_WASM
++    UNUSED(project);
++    return IInteractive::Button::DontSave;
++#else
+     std::string title = muse::qtrc("project", "Do you want to save changes to the score “%1” before closing?")
+                         .arg(project->displayName()).toStdString();
+ 
+@@ -743,6 +774,7 @@ IInteractive::Button ProjectActionsController::askAboutSavingScore(INotationProj
+     }, IInteractive::Button::Save);
+ 
+     return result.standardButton();
++#endif
+ }
+ 
+ Ret ProjectActionsController::canSaveProject() const
+@@ -787,6 +819,16 @@ bool ProjectActionsController::saveProject(SaveMode saveMode, SaveLocationType s
+ 
+     INotationProjectPtr project = currentNotationProject();
+ 
++#ifdef Q_OS_WASM
++    if (saveMode == SaveMode::Save) {
++        muse::io::path_t webPath = project->path();
++        if (webPath.empty() || project->isNewlyCreated()) {
++            webPath = "/mu/temp/current.mscz";
++        }
++        return saveProjectAt(SaveLocation(SaveLocationType::Local, webPath), saveMode, force);
++    }
++#endif
++
+     if (saveMode == SaveMode::Save && !project->isNewlyCreated()) {
+         if (project->isCloudProject()) {
+             return saveProjectAt(SaveLocation(SaveLocationType::Cloud, project->cloudInfo()));
+@@ -935,7 +977,7 @@ bool ProjectActionsController::saveProjectLocally(const muse::io::path_t& filePa
+     }
+ 
+     Ret ret = make_ok();
+-    if (saveMode == SaveMode::Save) {
++    if (saveMode == SaveMode::Save && extensionsProvider()) {
+         ret = extensionsProvider()->performPoint(EXEC_ONPRE_PROJECT_SAVE);
+     }
+ 
+@@ -968,7 +1010,7 @@ bool ProjectActionsController::saveProjectLocally(const muse::io::path_t& filePa
+         return false;
+     }
+ 
+-    if (saveMode == SaveMode::Save) {
++    if (saveMode == SaveMode::Save && extensionsProvider()) {
+         ret = extensionsProvider()->performPoint(EXEC_ONPOST_PROJECT_SAVED);
+     }
+ 
+diff --git a/src/project/internal/projectmigrator.cpp b/src/project/internal/projectmigrator.cpp
+index 5bd17c3..34aaed3 100644
+--- a/src/project/internal/projectmigrator.cpp
++++ b/src/project/internal/projectmigrator.cpp
+@@ -95,6 +95,16 @@ Ret ProjectMigrator::migrateEngravingProjectIfNeed(engraving::EngravingProjectPt
+ 
+ Ret ProjectMigrator::askAboutMigration(MigrationOptions& out, const QString& appVersion, MigrationType migrationType)
+ {
++#ifdef Q_OS_WASM
++    UNUSED(appVersion);
++    out.appVersion = mu::engraving::Constants::MSC_VERSION;
++    out.isApplyMigration = true;
++    out.isAskAgain = false;
++    out.isApplyLeland = (migrationType != MigrationType::Ver_3_6);
++    out.isApplyEdwin = (migrationType != MigrationType::Ver_3_6);
++    out.isRemapPercussion = true;
++    return true;
++#else
+     UriQuery query(MIGRATION_DIALOG_URI);
+     query.addParam("appVersion", Val(appVersion));
+     query.addParam("migrationType", Val(migrationType));
+@@ -116,6 +126,7 @@ Ret ProjectMigrator::askAboutMigration(MigrationOptions& out, const QString& app
+     out.isRemapPercussion = vals.value("isRemapPercussion").toBool();
+ 
+     return true;
++#endif
+ }
+ 
+ void ProjectMigrator::resetStyleSettings(mu::engraving::MasterScore* score)

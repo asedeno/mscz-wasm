@@ -11,6 +11,10 @@ SRC_DIR="${SRC_DIR:-${BUILD_DIR}/src}"
 WORK_DIR="${WORK_DIR:-${SCRIPT_DIR}}"
 PATCH_DIR="${PATCH_DIR:-${WORK_DIR}/patches}"
 QHEADLESS_DIR="${QHEADLESS_DIR:-${WORK_DIR}/../../shared/qheadless}"
+MS4_SHARED_DIR="${MS4_SHARED_DIR:-${WORK_DIR}/../../shared/ms4-wasm}"
+WASM_SHARE_QRC_IN="${WASM_SHARE_QRC_IN:-${WORK_DIR}/cli/wasm_share.qrc.in}"
+WASM_SRC_DIR="${WASM_SRC_DIR:-${WORK_DIR}/wasm-src}"
+WEB_OVERLAY_DIR="${WEB_OVERLAY_DIR:-${WORK_DIR}/web}"
 OUT_CLI_DIR="${OUT_CLI_DIR:-${BUILD_DIR}/out-cli}"
 OUT_WEB_DIR="${OUT_WEB_DIR:-${BUILD_DIR}/out-web}"
 BUILD_CLI="${BUILD_CLI:-1}"
@@ -105,6 +109,8 @@ if [ "${BUILD_CLI}" = "1" ]; then
         -DMUSE_APP_BUILD_MODE="release" \
         -DMUSESCORE_REVISION="v4.5.2" \
         -DQHEADLESS_DIR="${QHEADLESS_DIR}" \
+        -DMS4_SHARED_DIR="${MS4_SHARED_DIR}" \
+        -DWASM_SHARE_QRC_IN="${WASM_SHARE_QRC_IN}" \
         -DCMAKE_C_COMPILER_LAUNCHER=ccache \
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
         -DMUSE_COMPILE_USE_CCACHE=ON \
@@ -139,6 +145,8 @@ if [ "${BUILD_WEB}" = "1" ]; then
         -DMUSE_APP_BUILD_MODE="release" \
         -DMUSESCORE_REVISION="v4.5.2" \
         -DMUSE_WEB_ENABLE_AUDIO="${ENABLE_AUDIO}" \
+        -DWASM_SHARE_QRC_IN="${WASM_SHARE_QRC_IN}" \
+        -DWASM_SRC_DIR="${WASM_SRC_DIR}" \
         -DCMAKE_C_COMPILER_LAUNCHER=ccache \
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
         -DMUSE_COMPILE_USE_CCACHE=ON \
@@ -150,6 +158,10 @@ if [ "${BUILD_WEB}" = "1" ]; then
     echo "=== Collect app-web artifacts ==="
     rm -rf "${OUT_WEB_DIR:?}"/*
     cp -a "${BUILD_DIR}/build-web/public_html/." "${OUT_WEB_DIR}/"
+    rm -f "${OUT_WEB_DIR}/MuseScoreStudio.html" "${OUT_WEB_DIR}/qtloader.js" "${OUT_WEB_DIR}/qtlogo.svg"
+    if [ -d "${WEB_OVERLAY_DIR}" ]; then
+        cp -a "${WEB_OVERLAY_DIR}/." "${OUT_WEB_DIR}/"
+    fi
     mkdir -p "${OUT_WEB_DIR}/sound"
     if [ -f "${SRC_DIR}/share/sound/MS Basic.sf3" ]; then
         cp -f "${SRC_DIR}/share/sound/MS Basic.sf3" "${OUT_WEB_DIR}/sound/MS Basic.sf3"

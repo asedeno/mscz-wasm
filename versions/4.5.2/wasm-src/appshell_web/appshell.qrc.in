@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<RCC>
+    <qresource prefix="/">
+        <file alias="qml/AppWindow.qml">@CMAKE_CURRENT_LIST_DIR@/qml/AppWindow.qml</file>
+        <file alias="qml/Main.qml">@CMAKE_CURRENT_LIST_DIR@/qml/Main.qml</file>
+        <file alias="qml/AppButtonBackground.qml">@PROJECT_SOURCE_DIR@/src/appshell/qml/platform/AppButtonBackground.qml</file>
+        <file alias="qml/AppMenuBar.qml">@CMAKE_CURRENT_LIST_DIR@/qml/AppMenuBar.qml</file>
+        <file alias="qml/NotationFrame.qml">@CMAKE_CURRENT_LIST_DIR@/qml/NotationFrame.qml</file>
+    </qresource>
+</RCC>
