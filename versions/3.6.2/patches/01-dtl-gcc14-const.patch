@@ -1,5 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
 diff --git a/thirdparty/dtl/dtl/Diff.hpp b/thirdparty/dtl/dtl/Diff.hpp
-index 222d9adb72..914ae82faa 100644
+index 222d9ad..914ae82 100644
 --- a/thirdparty/dtl/dtl/Diff.hpp
 +++ b/thirdparty/dtl/dtl/Diff.hpp
 @@ -162,7 +162,7 @@ namespace dtl {

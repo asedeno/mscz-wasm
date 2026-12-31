@@ -94,8 +94,8 @@ THIRD-PARTY & COMPONENT LICENSE NOTICES — MUSESCORE 3.6.2 WEBASSEMBLY BUILD
 
 1. COMBINED WEBASSEMBLY BINARIES (`mscore.wasm`, `mscore-cli.wasm`, `*.data`)
 --------------------------------------------------------------------------------
-- MuseScore 3.6.2 (`v3.6.2`, commit `3543170`) and derivative patches
-  (`patches/01..03`):
+- MuseScore 3.6.2 (`v3.6.2`, commit `3543170`), patches (`patches/*.patch`),
+  and Wasm sources (`wasm-src/`):
   Copyright (C) 2002-2021 Werner Schweer and Others / MuseScore BVBA.
   Licensed under the GNU General Public License version 2 only (`GPL-2.0-only`).
   See `LICENSE.GPL` for full terms and warranty disclaimer.
@@ -103,7 +103,7 @@ THIRD-PARTY & COMPONENT LICENSE NOTICES — MUSESCORE 3.6.2 WEBASSEMBLY BUILD
   Includes MuseScore 3.6.2 (`v3.6.2`), `qtbase` 5.15.15+dfsg and `qtsvg` 5.15.15
   (with `src/plugins/platforms/wasm` removed, elected under `GPL-2.0`), Xiph
   `libogg` / `libvorbis`, Emscripten runtime sysroot libraries, and the
-  `musescore-3.6.2-wasm` build scripts and patches.
+  `mscz-wasm` build scripts, Wasm sources, and patches.
 
 2. NET-NEW STANDALONE COMPONENTS (`MIT` LICENSE)
 --------------------------------------------------------------------------------
@@ -112,7 +112,6 @@ under the MIT License (see `LICENSE.MIT`):
   - `qcanvas2d/` (Clean-room HTML5 Canvas 2D Qt5 QPA plugin)
   - `cli/mscore-cli` (Headless Node.js CLI wrapper)
   - `web/index.html` (Browser host UI)
-  - `audio/drivers/wasmaudio.{{h,cpp}}` & `mscore/wasm_bridge.cpp`
   - `build.sh`, `notices/generate_notices.py`, `verify/*.cjs`
 When compiled and linked into `mscore.wasm` or `mscore-cli.wasm`, the resulting
 combined executable is distributed under `GPL-2.0-only`.

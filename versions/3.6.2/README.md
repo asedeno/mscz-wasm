@@ -9,7 +9,7 @@ source tree:
 - **`mscore`** (`-sASYNCIFY=1`, browser interactive pure-`QWidget` UI +
   WebAudio playback, `36.4 MiB` `.wasm`, requires no `COOP`/`COEP` headers)
 - **`mscore-cli`** (fast non-Asyncify `NODEFS` Node.js CLI binary, `26.2 MiB`
-  `.wasm`, with native 8-bit grayscale/gray+alpha PNG + vector `QPdfWriter` PDF
+  `.wasm`, with Qt-native 8-bit grayscale PNG + vector `QPdfWriter` PDF
   batch rendering, eliminating `Xvfb`, AppImage/PAF extraction, and
   post-process grayscale conversion)
 - **`mscore-daemon`** (100% pure-`MEMFS` stream-in / POSIX.1-2001 PAX `.tar`
@@ -24,13 +24,13 @@ Designed for **public binary distribution** while allowing all net-new
 standalone components to be reused across MuseScore 3.x (`GPL-2.0-only`),
 MuseScore 4.x (`GPL-3.0-only`), and host web applications:
 
-1. **MuseScore 3.6.2 (`v3.6.2`) & Derivative Patches (`patches/*.patch`):**
+1. **MuseScore 3.6.2 (`v3.6.2`), Patches (`patches/*.patch`), & Wasm Sources (`wasm-src/`):**
    Upstream `GPL-2.0-only`. The combined linked `.wasm` binaries
    (`mscore.wasm`, `mscore-cli.wasm`) are distributed under **`GPL-2.0-only`**
    (`LICENSE.GPL`).
-   - Patches against upstream MuseScore 3.6.2 (`patches/02`–`11`, including
-     `wasmaudio.{h,cpp}`, `wasm_bridge.cpp`, and `palettewidget.{h,cpp}`) are
-     `GPL-2.0-only`.
+   - Patches against upstream MuseScore 3.6.2 (`patches/01`–`09`) and Wasm
+     sources (`wasm-src/{wasmaudio.{h,cpp},wasm_bridge.cpp,palettewidget_wasm.{h,cpp}}`)
+     are `GPL-2.0-only`.
 2. **Net-New Standalone Components (`LICENSE.MIT`,
    `SPDX-License-Identifier: MIT`):**
    - `qcanvas2d/*` — Clean-room HTML5 Canvas 2D / headless raster QPA plugin
@@ -95,19 +95,18 @@ MuseScore 4.x (`GPL-3.0-only`), and host web applications:
   actual `AudioContext.sampleRate` (`44.1` / `48` / `96 kHz`), tracks queued
   frames via monotonic counters across `flushEpoch` seeks, and streams
   `sound/MuseScore_General.sf3` (`22.6 MiB`) asynchronously after UI boot.
-- **Headless `NODEFS` CLI (`mscore-cli`) + Native Grayscale/Gray+Alpha PNG &
+- **Headless `NODEFS` CLI (`mscore-cli`) + Qt-Native Grayscale PNG &
   Vector PDF:**
   - Links `mscore-cli.{js,wasm,data}` **without `-sASYNCIFY`** (`26.2 MiB`,
     `-O2 -sINITIAL_MEMORY=33554432 -sMAXIMUM_MEMORY=1073741824
     -sSTACK_OVERFLOW_CHECK=2`).
   - Supports **native 1-channel 8-bit grayscale PNG** (`PNG_COLOR_TYPE_GRAY`,
     `color_type = 0`, via `--grayscale --opaque` or `MuseScore3.ini`
-    `png\useGrayscale=true` + `png\useTransparency=false`), **8-bit indexed
-    black-ink alpha ramp** (`color_type = 3`, via `--grayscale` with
-    transparency), and **native 2-channel 8-bit grayscale+alpha PNG**
-    (`PNG_COLOR_TYPE_GRAY_ALPHA`, `color_type = 4`, whenever a score contains
-    colored markings with `grayscale + transparent`), compressed at `zlib`
-    `Z_BEST_COMPRESSION` (`level = 9`, `Z_FILTERED`).
+    `png\useGrayscale=true` + `png\useTransparency=false`) and **8-bit indexed
+    black-ink alpha ramp** (`color_type = 3` + `tRNS`, via `--grayscale` with
+    transparency; falling back to Qt grayscale `Format_ARGB32` for colored
+    transparent markings), compressed at `zlib` `Z_BEST_COMPRESSION` via Qt's
+    built-in PNG writer.
   - Supports **vector PDF export** (`%PDF-1.4` with embedded subset fonts) via
     `<QtGui/QPdfWriter>`.
 - **Pure-`MEMFS` Stream-Only Scale-to-Zero Render Daemon (`mscore-daemon`) +
@@ -148,40 +147,37 @@ MuseScore 4.x (`GPL-3.0-only`), and host web applications:
   QPA plugin (`libqcanvas2d.a`).
 - `qt-patches/01-qtbase-5.15.15-emscripten4-gpl2.patch` — Adapts Qt 5.15.15
   `wasm-emscripten` to Emscripten `4.0.7` / Clang 20.
-- `patches/`
+- `wasm-src/` — `GPL-2.0-only` Wasm sources compiled into MuseScore via
+  `-DWASM_SRC_DIR`:
+  - `wasmaudio.{h,cpp}` — Hardware-sample-rate WebAudio `AudioWorklet` /
+    `ScriptProcessor` driver (`WasmAudioDriver`).
+  - `wasm_bridge.cpp` — Zero-reentrancy `window.ms3` JavaScript bridge (score
+    I/O, shortcuts, palettes, workspaces, UI layout, light/dark + custom
+    themes).
+  - `palettewidget_wasm.{h,cpp}` — Pure-`QWidget` multi-select accordion
+    `PaletteWidget` with custom `.mpal` editing, export, and layout persistence.
+- `patches/` — Patches applied to `v3.6.2`:
   - `01-dtl-gcc14-const.patch` — `const` comparator fix in `thirdparty/dtl`.
   - `02-inspector-cache-and-stylesheet.patch` — Inspector UX caching &
     stylesheet cleanups.
   - `03-wasm-build-and-qwidget-port.patch` — Core Emscripten/Qt 5.15
-    pure-`QWidget` build setup, non-QML/non-network stubs, and unbundled
-    `GPL-3` font fallback.
-  - `04-qwidget-palette-and-shortcuts.patch` — Pure-`QWidget` `PaletteWidget`
-    (`.mpal` + `PaletteWorkspace` `.workspace` support) and three-tier
+    pure-`QWidget` build setup, `-DWASM_SRC_DIR` wiring, non-QML/non-network
+    stubs, and unbundled `GPL-3` font fallback.
+  - `04-qwidget-palette-and-shortcuts.patch` — `PaletteWidget` header redirect,
+    `PaletteWorkspace` `.workspace` support, and unified three-tier
     `shortcuts.xml` layering.
-  - `05-wasm-webaudio.patch` — `WasmAudioDriver`, FluidSynth `.sf3` Ogg Vorbis
-    decoding, and `Seq` integration.
-  - `06-wasm-js-bridge.patch` — Zero-reentrancy `window.ms3` JavaScript bridge
-    (`mscore/wasm_bridge.cpp`).
-  - `07-security-hardening-and-zip-stored.patch` — `qzip` `ZIP_STORED` +
+  - `05-wasm-webaudio.patch` — `WasmAudioDriver` factory wiring, FluidSynth
+    `.sf3` Ogg Vorbis decoding, and single-threaded `Seq` integration.
+  - `06-security-hardening-and-zip-stored.patch` — `qzip` `ZIP_STORED` +
     128 MiB bounded inflate, `noGui` external file-read blocking, and
     `Score::~Score()` leak fix.
-  - `08-native-grayscale-png-and-pdf.patch` — Native `color_type = 0 / 3 / 4`
+  - `07-native-grayscale-png-and-pdf.patch` — Qt-native `color_type = 0 / 3`
     grayscale PNGs, >64 MP raster guard, and `QPdfWriter` vector PDF export.
-  - `09-headless-cli-daemon.patch` — `ms3_daemon_run_job` daemon entrypoint,
-    `destroyConverterScore` leak fix, and headless CLI flags.
-  - `10-wasm-theme-sync.patch` — Live light/dark theme switching via
-    `window.ms3.setTheme('dark' | 'light')`.
-  - `16-wasm-custom-theme.patch` — Optional custom `QPalette` color-role and
-    Qt stylesheet (`qss`) overrides via `window.ms3.setTheme(theme, custom)`
-    and `postMessage({ type: 'mscz:setTheme', theme, custom })`.
-  - `17-wasm-wheel-zoom-steps.patch` — Normalizes `Ctrl+wheel` zoom steps in
-    `ScoreView::wheelEvent` using `angleDelta / 120` instead of
-    `pixelDelta / PIXELSSTEPSFACTOR` under Wasm, matching 4.5.2 and 4.7.8.
-  - `11-wasm-menu-and-file-hooks.patch` — Wires `File → Open…`, `File → Save`,
-    `View → Full Screen` (`Ctrl+U`), and `Image Capture` (`fotomode` PNG
-    download and `navigator.clipboard.write` copy) to browser/host APIs, hides
-    the Feedback toolbar, and prunes unsupported desktop-only
-    File/Format/Help menu items.
+  - `08-wasm-musescore-shell-and-daemon.patch` — `ms3_daemon_run_job` daemon
+    entrypoint, `destroyConverterScore` leak fix, live Fusion theme updates,
+    browser file/menu/fullscreen/Image Capture hooks, and desktop menu pruning.
+  - `09-wasm-hidpi-and-wheel-zoom.patch` — HiDPI symbol/pixmap scaling and
+    `angleDelta / 120` `Ctrl+wheel` zoom normalization under Wasm.
 - `web/index.html` — Host web shell wrapping `<canvas id="qtcanvas">`,
   `Module.preRun` font & customization staging (`window.MS3_CONFIG` + URL query
   params), and `window.ms3`.
@@ -311,7 +307,7 @@ Query parameters on `POST /render` (parts-only by default):
   `metajson`)
 - `dpi`: PNG resolution (`36..1200`, default `144`)
 - `grayscale`: `1` (default — native 8-bit `color_type=0` when opaque,
-  `color_type=3` / `color_type=4` when transparent) or `0`
+  `color_type=3` when transparent black-ink) or `0`
 - `transparent`: `0` (default) or `1`
 - `scope`: `parts` (default — renders only part excerpts, never the full score;
   also accepts `full` or `both`)

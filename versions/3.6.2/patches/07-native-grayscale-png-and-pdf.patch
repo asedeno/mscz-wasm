@@ -1,0 +1,333 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/mscore/file.cpp b/mscore/file.cpp
+index 5c9c424..48b6d3a 100644
+--- a/mscore/file.cpp
++++ b/mscore/file.cpp
+@@ -43,6 +43,11 @@
+ #include "libmscore/select.h"
+ #include "preferences.h"
+ #include "playpanel.h"
++#ifdef QT_NO_PRINTER
++#include <QtGui/QPdfWriter>
++#include <QtGui/QPageLayout>
++#include <QtGui/QPageSize>
++#endif
+ #include "libmscore/staff.h"
+ #include "libmscore/part.h"
+ #include "libmscore/utils.h"
+@@ -153,6 +158,38 @@ static QString createDefaultFileName(QString fn)
+       fn = fn.replace(QChar(0x266d),"b"); // musical flat sign, happen in instrument names, so can happen in part (file) names
+       fn = fn.replace(QChar(0x266f),"#"); // musical sharp sign, can happen in titles, so can happen in score (file) names
+       fn = fn.replace( QRegExp( "[" + QRegExp::escape( "\\/:*?\"<>|" ) + "]" ), "_" ); //FAT/NTFS special chars
++
++      // Strip control characters and Unicode BiDi override markers
++      QString cleaned;
++      cleaned.reserve(fn.size());
++      for (int i = 0; i < fn.size(); ++i) {
++            const ushort u = fn.at(i).unicode();
++            if (u < 0x20 || u == 0x7f || (u >= 0x202a && u <= 0x202e) || (u >= 0x2066 && u <= 0x2069))
++                  continue;
++            cleaned.append(fn.at(i));
++            }
++      fn = cleaned;
++
++      // Prevent hidden dotfiles, '.'/'..', and leading '-' CLI-flag lookalikes
++      while (fn.startsWith('.') || fn.startsWith('-') || fn.startsWith('_'))
++            fn.remove(0, 1);
++      while (fn.endsWith('.'))
++            fn.chop(1);
++
++      // Keep UTF-8 byte length safely below NAME_MAX (255) after appending '-0001.png'
++      constexpr int MAX_BASENAME_UTF8 = 180;
++      const QByteArray utf8 = fn.toUtf8();
++      if (utf8.size() > MAX_BASENAME_UTF8) {
++            int cut = MAX_BASENAME_UTF8 - 9;
++            while (cut > 0 && (static_cast<uchar>(utf8.at(cut)) & 0xC0) == 0x80)
++                  --cut;
++            fn = QStringLiteral("%1_%2")
++                  .arg(QString::fromUtf8(utf8.constData(), cut))
++                  .arg(qHash(fn), 8, 16, QLatin1Char('0'));
++            }
++
++      if (fn.isEmpty())
++            fn = QStringLiteral("Part");
+       return fn;
+       }
+ 
+@@ -2053,6 +2090,106 @@ bool MuseScore::savePdf(const QString& saveName)
+       return savePdf(cs, saveName);
+       }
+ 
++#ifdef QT_NO_PRINTER
++static QPageLayout makeScorePdfLayout(const QSizeF& sizeInches)
++      {
++      const bool landscape = sizeInches.width() > sizeInches.height();
++      const QSizeF portraitInches(qMin(sizeInches.width(), sizeInches.height()),
++                                  qMax(sizeInches.width(), sizeInches.height()));
++      QPageLayout layout(QPageSize(portraitInches, QPageSize::Inch),
++                         landscape ? QPageLayout::Landscape : QPageLayout::Portrait,
++                         QMarginsF(0.0, 0.0, 0.0, 0.0),
++                         QPageLayout::Inch);
++      layout.setMode(QPageLayout::FullPageMode);
++      return layout;
++      }
++
++static bool writeScoresToPdfDevice(const QList<Score*>& scores, QIODevice* dev, bool relayout)
++      {
++      if (scores.empty() || !scores[0] || !dev)
++            return false;
++      Score* firstScore = scores[0];
++      QPdfWriter writer(dev);
++      writer.setResolution(preferences.getInt(PREF_EXPORT_PDF_DPI));
++      writer.setPageLayout(makeScorePdfLayout(QSizeF(firstScore->styleD(Sid::pageWidth), firstScore->styleD(Sid::pageHeight))));
++      writer.setCreator("MuseScore Version: " VERSION);
++
++      QString title = firstScore->metaTag("workTitle");
++      if (title.isEmpty())
++            title = (scores.size() == 1) ? firstScore->masterScore()->title() : firstScore->title();
++      if (scores.size() == 1 && !firstScore->isMaster()) {
++            QString partname = firstScore->metaTag("partName");
++            title += QStringLiteral(" - ") + (partname.isEmpty() ? firstScore->title() : partname);
++            }
++      writer.setTitle(title);
++
++      QPainter p;
++      if (!p.begin(&writer))
++            return false;
++      p.setRenderHint(QPainter::Antialiasing, true);
++      p.setRenderHint(QPainter::TextAntialiasing, true);
++
++      const double pr = MScore::pixelRatio;
++      bool firstPage = true;
++      for (Score* s : scores) {
++            if (!s)
++                  continue;
++            const LayoutMode layoutMode = s->layoutMode();
++            if (relayout) {
++                  if (layoutMode != LayoutMode::PAGE)
++                        s->setLayoutMode(LayoutMode::PAGE);
++                  s->doLayout();
++                  }
++            s->setPrinting(true);
++            MScore::pdfPrinting = true;
++            const QSizeF sz(s->styleD(Sid::pageWidth), s->styleD(Sid::pageHeight));
++            if (!firstPage)
++                  writer.setPageLayout(makeScorePdfLayout(sz));
++            const int pages = s->pages().size();
++            for (int n = 0; n < pages; ++n) {
++                  if (!firstPage)
++                        writer.newPage();
++                  firstPage = false;
++                  p.setViewport(QRect(0, 0, qRound(sz.width() * writer.logicalDpiX()), qRound(sz.height() * writer.logicalDpiY())));
++                  p.setWindow(QRect(0, 0, qRound(sz.width() * DPI), qRound(sz.height() * DPI)));
++                  MScore::pixelRatio = DPI / writer.logicalDpiX();
++                  s->print(&p, n);
++                  }
++            MScore::pixelRatio = pr;
++            s->setPrinting(false);
++            MScore::pdfPrinting = false;
++            if (relayout && layoutMode != s->layoutMode()) {
++                  s->setLayoutMode(layoutMode);
++                  s->doLayout();
++                  }
++            }
++      p.end();
++      return true;
++      }
++
++static bool saveScoresToPdfFile(const QList<Score*>& scores, const QString& saveName, bool relayout)
++      {
++      QFile outFile(saveName);
++      if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
++            return false;
++      const bool ok = writeScoresToPdfDevice(scores, &outFile, relayout)
++            && outFile.flush() && (outFile.error() == QFile::NoError);
++      outFile.close();
++      if (!ok)
++            QFile::remove(saveName);
++      return ok;
++      }
++
++bool MuseScore::savePdf(Score* cs_, const QString& saveName)
++      {
++      return cs_ && saveScoresToPdfFile({ cs_ }, saveName, false);
++      }
++
++bool MuseScore::savePdf(QList<Score*> cs_, const QString& saveName)
++      {
++      return !cs_.empty() && saveScoresToPdfFile(cs_, saveName, true);
++      }
++#else
+ bool MuseScore::savePdf(Score* cs_, const QString& saveName)
+       {
+       QPrinter printer;
+@@ -2203,6 +2340,7 @@ bool MuseScore::savePdf(QList<Score*> cs_, const QString& saveName)
+       p.end();
+       return true;
+       }
++#endif // QT_NO_PRINTER
+ 
+ //---------------------------------------------------------
+ //   importSoundfont
+@@ -2655,34 +2793,46 @@ bool MuseScore::savePng(Score* score, QIODevice* device, int pageNumber, bool dr
+       {
+       const bool screenshot = false;
+       const bool transparent = preferences.getBool(PREF_EXPORT_PNG_USETRANSPARENCY) && !drawPageBackground;
++      const bool grayscale = preferences.getBool("export/png/useGrayscale");
+       const double convDpi = preferences.getDouble(PREF_EXPORT_PNG_RESOLUTION);
+       const int localTrimMargin = trimMargin;
+-      const QImage::Format format = QImage::Format_ARGB32_Premultiplied;
++      const QImage::Format f = transparent ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32;
+ 
+-      bool rv = true;
++      struct PrintingGuard {
++            Score* s;
++            double pr;
++            ~PrintingGuard() { s->setPrinting(false); MScore::pixelRatio = pr; }
++            };
+       score->setPrinting(!screenshot);    // don’t print page break symbols etc.
+-      double pr = MScore::pixelRatio;
+-
+-      QImage::Format f;
+-      if (format != QImage::Format_Indexed8)
+-          f = format;
+-      else
+-          f = QImage::Format_ARGB32_Premultiplied;
++      PrintingGuard guard{ score, MScore::pixelRatio };
+ 
+       const QList<Page*>& pl = score->pages();
++      if (pageNumber < 0 || pageNumber >= pl.size())
++            return false;
+ 
+       Page* page = pl.at(pageNumber);
+       QRectF r;
+       if (localTrimMargin >= 0) {
+-            QMarginsF margins(localTrimMargin, localTrimMargin, localTrimMargin, localTrimMargin);
++            const int clampedTrim = qMin(localTrimMargin, 2000);
++            QMarginsF margins(clampedTrim, clampedTrim, clampedTrim, clampedTrim);
+             r = page->tbbox() + margins;
+             }
+       else
+             r = page->abbox();
+-      int w = lrint(r.width()  * convDpi / DPI);
+-      int h = lrint(r.height() * convDpi / DPI);
++
++      const double wf = r.width() * convDpi / DPI;
++      const double hf = r.height() * convDpi / DPI;
++      constexpr qint64 MAX_PNG_PIXELS = 64LL * 1024 * 1024; // 64 MP safety ceiling (256 MiB RGBA)
++      if (!(wf >= 1.0 && hf >= 1.0 && wf <= 32767.0 && hf <= 32767.0))
++            return false;
++      const int w = int(lrint(wf));
++      const int h = int(lrint(hf));
++      if (w <= 0 || h <= 0 || qint64(w) * qint64(h) > MAX_PNG_PIXELS)
++            return false;
+ 
+       QImage printer(w, h, f);
++      if (printer.isNull())
++            return false;
+       printer.setDotsPerMeterX(lrint((convDpi * 1000) / INCH));
+       printer.setDotsPerMeterY(lrint((convDpi * 1000) / INCH));
+ 
+@@ -2700,24 +2850,66 @@ bool MuseScore::savePng(Score* score, QIODevice* device, int pageNumber, bool dr
+       QList< Element*> pel = page->elements();
+       std::stable_sort(pel.begin(), pel.end(), elementLessThan);
+       paintElements(p, pel);
+-       if (format == QImage::Format_Indexed8) {
+-            //convert to grayscale & respect alpha
+-            QVector<QRgb> colorTable;
+-            colorTable.push_back(QColor(0, 0, 0, 0).rgba());
++      p.end();
++
++      if (grayscale) {
+             if (!transparent) {
+-                  for (int i = 1; i < 256; i++)
+-                        colorTable.push_back(QColor(i, i, i).rgb());
++                  // Native 1-channel 8-bit PNG_COLOR_TYPE_GRAY (color_type = 0, no PLTE overhead)
++                  printer = printer.convertToFormat(QImage::Format_Grayscale8);
++                  if (printer.isNull())
++                        return false;
+                   }
+             else {
+-                  for (int i = 1; i < 256; i++)
+-                        colorTable.push_back(QColor(0, 0, 0, i).rgba());
++                  // Un-premultiply first so straight luminance qGray(r,g,b) has full 8-bit precision
++                  // on low-alpha anti-aliased edges; emit 1-byte/pixel Format_Indexed8 when all ink
++                  // is pure black, or grayscale Format_ARGB32 via Qt when colored/gray elements appear.
++                  QImage straight = printer.convertToFormat(QImage::Format_ARGB32);
++                  if (straight.isNull())
++                        return false;
++                  bool pureBlackAlpha = true;
++                  for (int y = 0; y < h && pureBlackAlpha; ++y) {
++                        const QRgb* scan = reinterpret_cast<const QRgb*>(straight.constScanLine(y));
++                        for (int x = 0; x < w; ++x) {
++                              const QRgb px = scan[x];
++                              if (qAlpha(px) != 0 && (qRed(px) != 0 || qGreen(px) != 0 || qBlue(px) != 0)) {
++                                    pureBlackAlpha = false;
++                                    break;
++                                    }
++                              }
++                        }
++                  if (pureBlackAlpha) {
++                        QImage indexed(w, h, QImage::Format_Indexed8);
++                        if (indexed.isNull())
++                              return false;
++                        indexed.setDotsPerMeterX(printer.dotsPerMeterX());
++                        indexed.setDotsPerMeterY(printer.dotsPerMeterY());
++                        QVector<QRgb> colorTable(256);
++                        for (int i = 0; i < 256; ++i)
++                              colorTable[i] = qRgba(0, 0, 0, i);
++                        indexed.setColorTable(colorTable);
++                        for (int y = 0; y < h; ++y) {
++                              const QRgb* src = reinterpret_cast<const QRgb*>(straight.constScanLine(y));
++                              uchar* dst = indexed.scanLine(y);
++                              for (int x = 0; x < w; ++x)
++                                    dst[x] = static_cast<uchar>(qAlpha(src[x]));
++                              }
++                        printer = indexed;
++                        }
++                  else {
++                        for (int y = 0; y < h; ++y) {
++                              QRgb* row = reinterpret_cast<QRgb*>(straight.scanLine(y));
++                              for (int x = 0; x < w; ++x) {
++                                    const int g = qGray(row[x]);
++                                    row[x] = qRgba(g, g, g, qAlpha(row[x]));
++                                    }
++                              }
++                        printer = straight;
++                        }
+                   }
+-            printer = printer.convertToFormat(QImage::Format_Indexed8, colorTable);
+             }
+-      printer.save(device, "png");
+-      score->setPrinting(false);
+-      MScore::pixelRatio = pr;
+-      return rv;
++      // Pass quality=0 so Qt's QPngHandler sets libpng Z_BEST_COMPRESSION (zlib level 9,
++      // Z_FILTERED), matching Pillow's `save(format="PNG", optimize=True)` output size.
++      return printer.save(device, "png", 0);
+       }
+ 
+ //---------------------------------------------------------
+@@ -3372,6 +3564,14 @@ bool MuseScore::exportMp3AsJSON(const QString& inFilePath, const QString& outFil
+ 
+ QByteArray MuseScore::exportPdfAsJSON(Score* score)
+       {
++#ifdef QT_NO_PRINTER
++      QByteArray pdfData;
++      QBuffer pdfBuffer(&pdfData);
++      if (!pdfBuffer.open(QIODevice::WriteOnly) || !score || !writeScoresToPdfDevice({ score }, &pdfBuffer, false))
++            return QByteArray();
++      pdfBuffer.close();
++      return pdfData.toBase64();
++#else
+       QTemporaryFile tempPdfFile;
+       bool ok = tempPdfFile.open();
+ 
+@@ -3387,6 +3587,7 @@ QByteArray MuseScore::exportPdfAsJSON(Score* score)
+       tempPdfFile.close();
+ 
+       return pdfData.toBase64();
++#endif
+       }
+ 
+ //---------------------------------------------------------

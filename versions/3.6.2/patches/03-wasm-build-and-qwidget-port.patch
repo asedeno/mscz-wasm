@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 360bde52cb..1719a141d0 100644
+index 360bde5..1719a14 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -72,7 +72,7 @@ else (BUILD_WEBENGINE)
@@ -130,7 +130,7 @@ index 360bde52cb..1719a141d0 100644
  ##
  ##  Custom target for translation generation
 diff --git a/all.h b/all.h
-index 49e60b48d5..cf75c48a3e 100644
+index 49e60b4..cf75c48 100644
 --- a/all.h
 +++ b/all.h
 @@ -71,9 +71,11 @@
@@ -190,7 +190,7 @@ index 49e60b48d5..cf75c48a3e 100644
  
  #include <QJsonDocument>
 diff --git a/awl/CMakeLists.txt b/awl/CMakeLists.txt
-index 0b1e3598bd..0043dc93a7 100644
+index 0b1e359..0043dc9 100644
 --- a/awl/CMakeLists.txt
 +++ b/awl/CMakeLists.txt
 @@ -71,6 +71,7 @@ if (NOT MSVC)
@@ -208,7 +208,7 @@ index 0b1e3598bd..0043dc93a7 100644
 +endif (NOT EMSCRIPTEN)
  
 diff --git a/build/FindQt5.cmake b/build/FindQt5.cmake
-index 7c4f733a73..426f3076d3 100644
+index 7c4f733..00e9bd3 100644
 --- a/build/FindQt5.cmake
 +++ b/build/FindQt5.cmake
 @@ -1,3 +1,50 @@
@@ -271,7 +271,7 @@ index 7c4f733a73..426f3076d3 100644
  include_directories(${QT_INCLUDES})
  
 diff --git a/build/gch.cmake b/build/gch.cmake
-index 06e08f52ff..76fd7862ae 100644
+index 06e08f5..76fd786 100644
 --- a/build/gch.cmake
 +++ b/build/gch.cmake
 @@ -19,11 +19,18 @@
@@ -299,7 +299,7 @@ index 06e08f52ff..76fd7862ae 100644
  
  
 diff --git a/global/interfaces/abstractmodulesetup.h b/global/interfaces/abstractmodulesetup.h
-index c9f31aa19c..ff8d71a42f 100644
+index c9f31aa..ff8d71a 100644
 --- a/global/interfaces/abstractmodulesetup.h
 +++ b/global/interfaces/abstractmodulesetup.h
 @@ -21,7 +21,9 @@
@@ -313,7 +313,7 @@ index c9f31aa19c..ff8d71a42f 100644
  //---------------------------------------------------------
  //   AbstractModuleSetup
 diff --git a/importexport/musicxml/importxml.cpp b/importexport/musicxml/importxml.cpp
-index 1fa8a82d4c..7f302cab20 100644
+index 1fa8a82..7f302ca 100644
 --- a/importexport/musicxml/importxml.cpp
 +++ b/importexport/musicxml/importxml.cpp
 @@ -60,6 +60,7 @@ static void tupletAssert()
@@ -353,7 +353,7 @@ index 1fa8a82d4c..7f302cab20 100644
  
  //---------------------------------------------------------
 diff --git a/importexport/musicxml/musicxmlsupport.cpp b/importexport/musicxml/musicxmlsupport.cpp
-index 036addacd7..e54fae4457 100644
+index 036adda..e54fae4 100644
 --- a/importexport/musicxml/musicxmlsupport.cpp
 +++ b/importexport/musicxml/musicxmlsupport.cpp
 @@ -151,6 +151,7 @@ QString MusicXMLInstrument::toString() const
@@ -373,7 +373,7 @@ index 036addacd7..e54fae4457 100644
  //---------------------------------------------------------
  //   printDomElementPath
 diff --git a/importexport/musicxml/musicxmlsupport.h b/importexport/musicxml/musicxmlsupport.h
-index 1f13912108..834d6c6ddc 100644
+index 1f13912..834d6c6 100644
 --- a/importexport/musicxml/musicxmlsupport.h
 +++ b/importexport/musicxml/musicxmlsupport.h
 @@ -186,6 +186,7 @@ public:
@@ -393,7 +393,7 @@ index 1f13912108..834d6c6ddc 100644
  extern void domError(const QDomElement&);
  extern void domNotImplemented(const QDomElement&);
 diff --git a/libmscore/mscore.cpp b/libmscore/mscore.cpp
-index 3b307682f0..6a50bed9fc 100644
+index 3b30768..6a50bed 100644
 --- a/libmscore/mscore.cpp
 +++ b/libmscore/mscore.cpp
 @@ -380,6 +380,8 @@ void MScore::init()
@@ -406,7 +406,7 @@ index 3b307682f0..6a50bed9fc 100644
                    if (!MScore::testMode)
                          qDebug("Mscore: fatal error: cannot load internal font <%s>", qPrintable(str));
 diff --git a/libmscore/sym.cpp b/libmscore/sym.cpp
-index 102cbd46f7..1b95fa5276 100644
+index 102cbd4..fd2588e 100644
 --- a/libmscore/sym.cpp
 +++ b/libmscore/sym.cpp
 @@ -6140,6 +6140,8 @@ void ScoreFont::draw(SymId id, QPainter* painter, const QSizeF& mag, const QPoin
@@ -418,6 +418,17 @@ index 102cbd46f7..1b95fa5276 100644
                    if (-1 == QFontDatabase::addApplicationFont(s)) {
                          qDebug("Mscore: fatal error: cannot load internal font <%s>", qPrintable(s));
                          return;
+@@ -6163,8 +6165,8 @@ void ScoreFont::draw(SymId id, QPainter* painter, const QSizeF& mag, const QPoin
+ 
+       QColor color(painter->pen().color());
+ 
+-      int pr           = painter->device()->devicePixelRatio();
+-      qreal pixelRatio = qreal(pr > 0 ? pr : 1);
++      qreal pr         = painter->device()->devicePixelRatioF();
++      qreal pixelRatio = pr > 0.0 ? pr : 1.0;
+       worldScale      *= pixelRatio;
+ //      if (worldScale < 1.0)
+ //            worldScale = 1.0;
 @@ -6362,6 +6364,8 @@ void ScoreFont::computeMetrics(Sym* sym, int code)
  void ScoreFont::load()
        {
@@ -428,7 +439,7 @@ index 102cbd46f7..1b95fa5276 100644
        if (!f.open(QIODevice::ReadOnly)) {
              qDebug("ScoreFont::load(): open failed <%s>", qPrintable(facePath));
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 0cfba78149..066ccd6c92 100644
+index 0cfba78..0a24e1a 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
 @@ -250,11 +250,47 @@ else (MINGW)
@@ -443,14 +454,18 @@ index 0cfba78149..066ccd6c92 100644
 -      if (APPLE)
 +      if (EMSCRIPTEN)
 +        add_dependencies(mscore workspaces)
++        set(_wasm_common_preloads
++              "--preload-file ${PROJECT_BINARY_DIR}/share/workspaces/Basic.workspace@/usr/share/mscore-3.6/workspaces/Basic.workspace"
++              "--preload-file ${PROJECT_BINARY_DIR}/share/workspaces/Advanced.workspace@/usr/share/mscore-3.6/workspaces/Advanced.workspace"
++              "--preload-file ${PROJECT_SOURCE_DIR}/share/locale/languages.xml@/usr/share/mscore-3.6/locale/languages.xml"
++              "--preload-file ${PROJECT_SOURCE_DIR}/share/styles@/usr/share/mscore-3.6/styles"
++              "--exclude-file CMakeLists.txt"
++              )
++        string(JOIN " " _wasm_preload_str ${_wasm_common_preloads})
++
 +        set(_wasm_link_flags "-s WASM=1 -s EXIT_RUNTIME=0 -s ALLOW_MEMORY_GROWTH=1 -s INITIAL_MEMORY=167772160 -s STACK_SIZE=5242880 -s FETCH=1 -s USE_OGG=1 -s USE_VORBIS=1 -s ASYNCIFY -s ASYNCIFY_STACK_SIZE=1048576 -s ASYNCIFY_IMPORTS=[\"qcanvas2d_js_wait\"] -Os")
 +        set(_wasm_link_flags "${_wasm_link_flags} -s EXPORTED_RUNTIME_METHODS=[\"UTF16ToString\",\"stringToUTF16\",\"UTF8ToString\",\"HEAPU8\",\"HEAP32\",\"HEAPF32\",\"HEAPF64\",\"FS\",\"addRunDependency\",\"removeRunDependency\"]")
-+        set(_wasm_link_flags "${_wasm_link_flags} --preload-file ${PROJECT_BINARY_DIR}/share/workspaces/Basic.workspace@/usr/share/mscore-3.6/workspaces/Basic.workspace")
-+        set(_wasm_link_flags "${_wasm_link_flags} --preload-file ${PROJECT_BINARY_DIR}/share/workspaces/Advanced.workspace@/usr/share/mscore-3.6/workspaces/Advanced.workspace")
-+        set(_wasm_link_flags "${_wasm_link_flags} --preload-file ${PROJECT_SOURCE_DIR}/share/locale/languages.xml@/usr/share/mscore-3.6/locale/languages.xml")
-+        set(_wasm_link_flags "${_wasm_link_flags} --preload-file ${PROJECT_SOURCE_DIR}/share/styles@/usr/share/mscore-3.6/styles")
-+        set(_wasm_link_flags "${_wasm_link_flags} --preload-file ${PROJECT_SOURCE_DIR}/share/templates@/usr/share/mscore-3.6/templates")
-+        set(_wasm_link_flags "${_wasm_link_flags} --exclude-file CMakeLists.txt")
++        set(_wasm_link_flags "${_wasm_link_flags} ${_wasm_preload_str} --preload-file ${PROJECT_SOURCE_DIR}/share/templates@/usr/share/mscore-3.6/templates")
 +        set_target_properties(mscore PROPERTIES LINK_FLAGS "${_wasm_link_flags}")
 +
 +        # Fast non-Asyncify headless Node.js CLI target (mscore-cli)
@@ -468,11 +483,7 @@ index 0cfba78149..066ccd6c92 100644
 +        set(_cli_link_flags "-lnodefs.js -s WASM=1 -s EXIT_RUNTIME=1 -s ENVIRONMENT=node -s ALLOW_MEMORY_GROWTH=1 -s INITIAL_MEMORY=33554432 -s MAXIMUM_MEMORY=1073741824 -s STACK_SIZE=5242880 -s STACK_OVERFLOW_CHECK=2 -s FETCH=1 -s USE_OGG=1 -s USE_VORBIS=1 -O2")
 +        set(_cli_link_flags "${_cli_link_flags} -s EXPORTED_FUNCTIONS=[\"_main\",\"_ms3_daemon_run_job\",\"_malloc\",\"_free\"]")
 +        set(_cli_link_flags "${_cli_link_flags} -s EXPORTED_RUNTIME_METHODS=[\"FS\",\"NODEFS\",\"ENV\",\"UTF8ToString\",\"stringToUTF8\",\"lengthBytesUTF8\",\"HEAPU8\"]")
-+        set(_cli_link_flags "${_cli_link_flags} --preload-file ${PROJECT_BINARY_DIR}/share/workspaces/Basic.workspace@/usr/share/mscore-3.6/workspaces/Basic.workspace")
-+        set(_cli_link_flags "${_cli_link_flags} --preload-file ${PROJECT_BINARY_DIR}/share/workspaces/Advanced.workspace@/usr/share/mscore-3.6/workspaces/Advanced.workspace")
-+        set(_cli_link_flags "${_cli_link_flags} --preload-file ${PROJECT_SOURCE_DIR}/share/locale/languages.xml@/usr/share/mscore-3.6/locale/languages.xml")
-+        set(_cli_link_flags "${_cli_link_flags} --preload-file ${PROJECT_SOURCE_DIR}/share/styles@/usr/share/mscore-3.6/styles")
-+        set(_cli_link_flags "${_cli_link_flags} --exclude-file CMakeLists.txt")
++        set(_cli_link_flags "${_cli_link_flags} ${_wasm_preload_str}")
 +        set_target_properties(mscore-cli PROPERTIES
 +              COMPILE_FLAGS "${PCH_INCLUDE} -g -Wall -Wno-overloaded-virtual -Winvalid-pch"
 +              LINK_FLAGS "${_cli_link_flags}"
@@ -491,10 +502,10 @@ index 0cfba78149..066ccd6c92 100644
          # Install mscore executable (package maintainers may add "MuseScore" and/or "musescore" aliases that symlink to mscore)
          install( TARGETS mscore RUNTIME DESTINATION bin )
 diff --git a/main/main.cpp b/main/main.cpp
-index ce85133e67..1488aeabd8 100644
+index ce85133..9aa0a4a 100644
 --- a/main/main.cpp
 +++ b/main/main.cpp
-@@ -21,6 +21,14 @@
+@@ -21,6 +21,13 @@
  
  #include "modulessetup.h"
  
@@ -503,13 +514,12 @@ index ce85133e67..1488aeabd8 100644
 +Q_IMPORT_PLUGIN(QCanvas2dIntegrationPlugin)
 +Q_IMPORT_PLUGIN(QSvgIconPlugin)
 +Q_IMPORT_PLUGIN(QSvgPlugin)
-+namespace Ms { void initWasmBridge(); }
 +#endif
 +
  #if (defined (_MSCVER) || defined (_MSC_VER))
  #include <vector>
  #include <algorithm>
-@@ -36,7 +44,9 @@ static void initResources()
+@@ -36,7 +43,9 @@ static void initResources()
        Q_INIT_RESOURCE(shortcut_Mac);
  #else
        Q_INIT_RESOURCE(musescore);
@@ -519,7 +529,7 @@ index ce85133e67..1488aeabd8 100644
        Q_INIT_RESOURCE(musescorefonts_MScore);
        Q_INIT_RESOURCE(musescorefonts_Gootville);
        Q_INIT_RESOURCE(musescorefonts_Leland);
-@@ -44,8 +54,10 @@ static void initResources()
+@@ -44,8 +53,10 @@ static void initResources()
        Q_INIT_RESOURCE(musescorefonts_MuseJazz);
        Q_INIT_RESOURCE(musescorefonts_Campania);
        Q_INIT_RESOURCE(musescorefonts_Edwin);
@@ -530,20 +540,22 @@ index ce85133e67..1488aeabd8 100644
        Q_INIT_RESOURCE(musescorefonts_Petaluma);
        Q_INIT_RESOURCE(shortcut);
  #endif
-@@ -92,5 +104,8 @@ int main(int argc, char** argv)
-       char** argvFinal = argv;
- #endif
- 
-+#ifdef Q_OS_WASM
-+      Ms::initWasmBridge();
-+#endif
-       return Ms::runApplication(argcFinal, argvFinal);
-       }
 diff --git a/mscore/CMakeLists.txt b/mscore/CMakeLists.txt
-index 6eb2162a4e..2e2a66fb45 100644
+index 6eb2162..95f61de 100644
 --- a/mscore/CMakeLists.txt
 +++ b/mscore/CMakeLists.txt
-@@ -100,6 +100,20 @@ if (APPLE)
+@@ -48,6 +48,10 @@ include_directories(
+       ${QTSINGLEAPPLICATION_INCLUDE_DIRS}
+       )
+ 
++if (EMSCRIPTEN AND WASM_SRC_DIR)
++      include_directories(${WASM_SRC_DIR})
++endif (EMSCRIPTEN AND WASM_SRC_DIR)
++
+ if (BUILD_TELEMETRY_MODULE)
+       include_directories(${PROJECT_SOURCE_DIR}/telemetry)
+ endif (BUILD_TELEMETRY_MODULE)
+@@ -100,6 +104,20 @@ if (APPLE)
              qml.qrc # TODO: replace with qtquick_compiler_add_resources on Qt >= 5.11
              musescorefonts-Mac.qrc shortcut-Mac.qrc
              )
@@ -564,7 +576,7 @@ index 6eb2162a4e..2e2a66fb45 100644
  else (APPLE)
        QT5_ADD_RESOURCES (qrc_files musescore.qrc
              qml.qrc # TODO: replace with qtquick_compiler_add_resources on Qt >= 5.11
-@@ -161,6 +175,25 @@ else (NOT MSVC)
+@@ -161,6 +179,28 @@ else (NOT MSVC)
     set(_all_h_file "${PROJECT_SOURCE_DIR}/all.h")
  endif (NOT MSVC)
  
@@ -572,6 +584,7 @@ index 6eb2162a4e..2e2a66fb45 100644
 +      set(MSCORE_QML_AND_HELP_SRC
 +            helpBrowser.h
 +            helpBrowser.cpp
++            palette/palettewidget.cpp
 +            qml/msqmlengine.cpp
 +            qml/nativemenu.cpp
 +            qml/nativetooltip.cpp
@@ -583,14 +596,16 @@ index 6eb2162a4e..2e2a66fb45 100644
 +            )
 +else (NOT EMSCRIPTEN)
 +      set(MSCORE_QML_AND_HELP_SRC
-+            wasm_bridge.cpp
++            ${WASM_SRC_DIR}/wasm_bridge.cpp
++            ${WASM_SRC_DIR}/palettewidget_wasm.cpp
++            ${WASM_SRC_DIR}/palettewidget_wasm.h
 +            )
 +endif (NOT EMSCRIPTEN)
 +
  add_library(mscoreapp STATIC
        ${qrc_files}
        ${ui_headers}
-@@ -177,7 +210,7 @@ add_library(mscoreapp STATIC
+@@ -177,7 +217,7 @@ add_library(mscoreapp STATIC
        editstafftype.h editstringdata.h editstyle.h enableplayforwidget.h
        exampleview.h excerptsdialog.h exportdialog.h extension.h
        file.h fotomode.h fretcanvas.h globals.h greendotbutton.h
@@ -599,7 +614,7 @@ index 6eb2162a4e..2e2a66fb45 100644
        instrdialog.h instrwidget.h
        keycanvas.h keyedit.h layer.h licence.h
        zoombox.h masterpalette.h
-@@ -194,8 +227,8 @@ add_library(mscoreapp STATIC
+@@ -194,8 +234,8 @@ add_library(mscoreapp STATIC
        startcenter.h startupWizard.h stringutils.h svggenerator.h symboldialog.h synthcontrol.h
        templateBrowser.h textcursor.h textpalette.h texttools.h timedialog.h timeline.h timesigproperties.h
        toolbarEditor.h toolbuttonmenu.h transposedialog.h tremolobarcanvas.h realizeharmonydialog.h
@@ -610,7 +625,7 @@ index 6eb2162a4e..2e2a66fb45 100644
        migration/handlers/resetallelementspositionshandler.h
        migration/handlers/styledefaultshandler.h migration/handlers/lelandstylehandler.h
        migration/handlers/edwinstylehandler.h
-@@ -242,7 +275,7 @@ add_library(mscoreapp STATIC
+@@ -242,7 +282,7 @@ add_library(mscoreapp STATIC
        svggenerator.cpp
        masterpalette.cpp
        dragdrop.cpp
@@ -619,7 +634,16 @@ index 6eb2162a4e..2e2a66fb45 100644
        enableplayforwidget.cpp
        editelement.cpp
        editlyrics.cpp
-@@ -269,8 +302,7 @@ add_library(mscoreapp STATIC
+@@ -254,7 +294,7 @@ add_library(mscoreapp STATIC
+ 
+       palette/createpalettedialog.cpp
+       palette/palettedialog.cpp palette/palettecelldialog.cpp
+-      palette/palettemodel.cpp palette/palettetree.cpp palette/paletteworkspace.cpp palette/palettewidget.cpp
++      palette/palettemodel.cpp palette/palettetree.cpp palette/paletteworkspace.cpp
+       palette/palettelistview.cpp
+       scorecmp/scorecmp.cpp scorecmp/scorediffmodel.cpp scorecmp/scorelistmodel.cpp
+       resourceManager.cpp downloadUtils.cpp
+@@ -269,8 +309,7 @@ add_library(mscoreapp STATIC
        extension.cpp extension.h
        tourhandler.cpp
        script/script.cpp script/scriptentry.cpp script/testscript.cpp script/recorderwidget.cpp
@@ -629,7 +653,7 @@ index 6eb2162a4e..2e2a66fb45 100644
        migration/scoremigrator_3_6.cpp
        migration/handlers/resetallelementspositionshandler.cpp
        migration/handlers/styledefaultshandler.cpp migration/handlers/lelandstylehandler.cpp
-@@ -293,7 +325,7 @@ add_library(mscoreapp STATIC
+@@ -293,7 +332,7 @@ add_library(mscoreapp STATIC
  
  if (MSVC OR MINGW)
        target_link_libraries(mscoreapp vorbisfiledll)
@@ -638,7 +662,7 @@ index 6eb2162a4e..2e2a66fb45 100644
        target_link_libraries(mscoreapp vorbisfile)
  endif (MSVC OR MINGW)
  
-@@ -327,7 +359,7 @@ endif (AEOLUS)
+@@ -327,7 +366,7 @@ endif (AEOLUS)
  if (SOUNDFONT3)
        if (MSVC OR MINGW)
            target_link_libraries(mscoreapp vorbisdll oggdll)
@@ -647,7 +671,7 @@ index 6eb2162a4e..2e2a66fb45 100644
            target_link_libraries(mscoreapp ${VORBIS_LIB} ${OGG_LIB})
        endif (MSVC OR MINGW)
  endif (SOUNDFONT3)
-@@ -385,16 +417,26 @@ if (MINGW)
+@@ -385,16 +424,26 @@ if (MINGW)
  else (MINGW)
  
     if ( NOT MSVC )
@@ -682,7 +706,7 @@ index 6eb2162a4e..2e2a66fb45 100644
         else (USE_SYSTEM_FREETYPE)
              target_link_libraries(mscoreapp mscore_freetype)
         endif (USE_SYSTEM_FREETYPE)
-@@ -436,17 +478,17 @@ else (MINGW)
+@@ -436,17 +485,17 @@ else (MINGW)
  
        if (APPLE)
          target_link_libraries(mscoreapp ${OsxFrameworks})
@@ -703,7 +727,7 @@ index 6eb2162a4e..2e2a66fb45 100644
  
        if (APPLE)
           set_target_properties(mscoreapp
-@@ -512,6 +554,7 @@ if (NOT MSVC)
+@@ -512,6 +561,7 @@ if (NOT MSVC)
     ADD_DEPENDENCIES(mscoreapp mops2)
  endif (NOT MSVC)
  
@@ -711,13 +735,13 @@ index 6eb2162a4e..2e2a66fb45 100644
  add_library(
        inspectorplugin SHARED
        inspector/inspectorplugin.cpp
-@@ -555,3 +598,4 @@ endif (NOT MSVC)
+@@ -555,3 +605,4 @@ endif (NOT MSVC)
  
  target_link_libraries (inspectorplugin ${QT_LIBRARIES})
  set_target_properties(inspectorplugin PROPERTIES EXCLUDE_FROM_ALL 1)
 +endif (NOT EMSCRIPTEN)
 diff --git a/mscore/cloud/loginmanager.cpp b/mscore/cloud/loginmanager.cpp
-index 9f36f897a3..7a2902c7e5 100644
+index 9f36f89..7a2902c 100644
 --- a/mscore/cloud/loginmanager.cpp
 +++ b/mscore/cloud/loginmanager.cpp
 @@ -753,6 +753,11 @@ void LoginManager::mediaUploadProgress(qint64 progress, qint64 total)
@@ -761,7 +785,7 @@ index 9f36f897a3..7a2902c7e5 100644
                    break;
              case HTTP_DELETE:
 diff --git a/mscore/cloud/loginmanager_p.h b/mscore/cloud/loginmanager_p.h
-index 3ad0bd6c81..745d95545e 100644
+index 3ad0bd6..745d955 100644
 --- a/mscore/cloud/loginmanager_p.h
 +++ b/mscore/cloud/loginmanager_p.h
 @@ -91,7 +91,9 @@ class ApiRequest : public QObject
@@ -785,7 +809,7 @@ index 3ad0bd6c81..745d95545e 100644
  
        void executeRequest(QNetworkAccessManager* mgr);
 diff --git a/mscore/dragdrop.cpp b/mscore/dragdrop.cpp
-index 47b077219a..c2320716cc 100644
+index 47b0772..c232071 100644
 --- a/mscore/dragdrop.cpp
 +++ b/mscore/dragdrop.cpp
 @@ -243,6 +243,11 @@ void ScoreView::dragEnterEvent(QDragEnterEvent* event)
@@ -809,7 +833,7 @@ index 47b077219a..c2320716cc 100644
              if (image) {
                    editData.dropElement = image;
 diff --git a/mscore/exportdialog.cpp b/mscore/exportdialog.cpp
-index 7d4a3b101a..45c8e8a6e1 100644
+index 7d4a3b1..45c8e8a 100644
 --- a/mscore/exportdialog.cpp
 +++ b/mscore/exportdialog.cpp
 @@ -76,7 +76,7 @@ ExportDialog::ExportDialog(Score* s, QWidget* parent)
@@ -822,7 +846,7 @@ index 7d4a3b101a..45c8e8a6e1 100644
  # ifndef HAS_AUDIOFILE
        // Disable .wav, .flac and .ogg options if unavailable
 diff --git a/mscore/help.cpp b/mscore/help.cpp
-index d325259d5b..8569e6a843 100644
+index d325259..8569e6a 100644
 --- a/mscore/help.cpp
 +++ b/mscore/help.cpp
 @@ -11,7 +11,9 @@
@@ -884,7 +908,7 @@ index d325259d5b..8569e6a843 100644
  
  void MuseScore::showHelp(QString s)
 diff --git a/mscore/menus.cpp b/mscore/menus.cpp
-index 69d3de9392..ba0134f9c8 100644
+index 69d3de9..ba0134f 100644
 --- a/mscore/menus.cpp
 +++ b/mscore/menus.cpp
 @@ -88,7 +88,9 @@
@@ -910,7 +934,7 @@ index 69d3de9392..ba0134f9c8 100644
              connect(paletteWidget, &PaletteWidget::visibilityChanged, a, &QAction::setChecked);
              addDockWidget(Qt::LeftDockWidgetArea, paletteWidget);
 diff --git a/mscore/musescorefonts-MScore.qrc b/mscore/musescorefonts-MScore.qrc
-index bdba0d7330..d82369136c 100644
+index bdba0d7..d823691 100644
 --- a/mscore/musescorefonts-MScore.qrc
 +++ b/mscore/musescorefonts-MScore.qrc
 @@ -1,6 +1,5 @@
@@ -921,7 +945,7 @@ index bdba0d7330..d82369136c 100644
          <file alias="fonts/mscoreTab.ttf">../fonts/mscoreTab.ttf</file>
          <file alias="fonts/mscore-BC.ttf">../fonts/mscore-BC.ttf</file>
 diff --git a/mscore/preferences.cpp b/mscore/preferences.cpp
-index 8880b041d6..4d4a4ab2c0 100644
+index 8880b04..4d4a4ab 100644
 --- a/mscore/preferences.cpp
 +++ b/mscore/preferences.cpp
 @@ -125,7 +125,11 @@ void Preferences::init(bool storeInMemoryOnly)
@@ -1003,7 +1027,7 @@ index 8880b041d6..4d4a4ab2c0 100644
              {PREF_UI_PIANO_SHOWPITCHHELP,                          new BoolPreference(true)},
              {PREF_UI_SCORE_NOTE_DROPCOLOR,                         new ColorPreference(QColor(0x0065BF))},
 diff --git a/mscore/tourhandler.cpp b/mscore/tourhandler.cpp
-index f4e25a07a1..ab044f7d71 100644
+index f4e25a0..ab044f7 100644
 --- a/mscore/tourhandler.cpp
 +++ b/mscore/tourhandler.cpp
 @@ -1,7 +1,9 @@
@@ -1043,54 +1067,8 @@ index f4e25a07a1..ab044f7d71 100644
  
              // Handle the button presses
              if (mbox->clickedButton() == nextButton) {
-diff --git a/mscore/waveview.cpp b/mscore/waveview.cpp
-index a459100fee..3cbc8982ac 100644
---- a/mscore/waveview.cpp
-+++ b/mscore/waveview.cpp
-@@ -15,11 +15,15 @@
- #include "libmscore/audio.h"
- #include "libmscore/score.h"
- 
-+#ifndef Q_OS_WASM
- #define OV_EXCLUDE_STATIC_CALLBACKS
- #include <vorbis/vorbisfile.h>
-+#endif
- 
- namespace Ms {
- 
-+#ifndef Q_OS_WASM
-+
- 
- //---------------------------------------------------------
- //   VorbisData
-@@ -88,6 +92,7 @@ static long ovTell(void* datasource)
-       VorbisData* vd = (VorbisData*)datasource;
-       return vd->pos;
-       }
-+#endif // Q_OS_WASM
- 
- 
- //---------------------------------------------------------
-@@ -115,6 +120,9 @@ static const int WSCALE = 10;
- void WaveView::setAudio(Audio* audio)
-       {
-       waves.clear();
-+#ifdef Q_OS_WASM
-+      Q_UNUSED(audio);
-+#else
-       OggVorbis_File vf;
-       vorbisData.pos  = 0;
-       vorbisData.data = audio->data();
-@@ -156,6 +164,7 @@ void WaveView::setAudio(Audio* audio)
-                   }
-             waves.append((char*)dst, n);
-             }
-+#endif
-       }
- 
- //---------------------------------------------------------
 diff --git a/mscore/workspace.cpp b/mscore/workspace.cpp
-index ef0c62bb30..7678e71d01 100644
+index ef0c62b..7678e71 100644
 --- a/mscore/workspace.cpp
 +++ b/mscore/workspace.cpp
 @@ -274,6 +274,17 @@ void WorkspacesManager::initCurrentWorkspace()
@@ -1112,7 +1090,7 @@ index ef0c62bb30..7678e71d01 100644
        Q_ASSERT(!workspaces().empty());
        if (!m_currentWorkspace) {
 diff --git a/thirdparty/singleapp/src/CMakeLists.txt b/thirdparty/singleapp/src/CMakeLists.txt
-index 9ce383752f..01d61a1284 100644
+index 9ce3837..01d61a1 100644
 --- a/thirdparty/singleapp/src/CMakeLists.txt
 +++ b/thirdparty/singleapp/src/CMakeLists.txt
 @@ -25,6 +25,14 @@ else (NOT MSVC)
@@ -1139,7 +1117,7 @@ index 9ce383752f..01d61a1284 100644
  if (NOT MSVC)
     set_target_properties (
 diff --git a/thirdparty/singleapp/src/qtsingleapplication.cpp b/thirdparty/singleapp/src/qtsingleapplication.cpp
-index 13d7f6d8ea..1ca1a91be6 100644
+index 13d7f6d..1ca1a91 100644
 --- a/thirdparty/singleapp/src/qtsingleapplication.cpp
 +++ b/thirdparty/singleapp/src/qtsingleapplication.cpp
 @@ -40,7 +40,9 @@

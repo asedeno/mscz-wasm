@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 diff --git a/libmscore/chordlist.cpp b/libmscore/chordlist.cpp
-index 31e6b45f98..5e24b013dc 100644
+index 31e6b45..5e24b01 100644
 --- a/libmscore/chordlist.cpp
 +++ b/libmscore/chordlist.cpp
 @@ -1811,7 +1811,10 @@ bool ChordList::read(const QString& name)
@@ -16,7 +16,7 @@ index 31e6b45f98..5e24b013dc 100644
        else {
  #if defined(Q_OS_IOS)
 diff --git a/libmscore/figuredbass.cpp b/libmscore/figuredbass.cpp
-index 747b22cabe..d70b59eef8 100644
+index 747b22c..d70b59e 100644
 --- a/libmscore/figuredbass.cpp
 +++ b/libmscore/figuredbass.cpp
 @@ -1643,6 +1643,8 @@ bool FiguredBass::readConfigFile(const QString& fileName)
@@ -29,7 +29,7 @@ index 747b22cabe..d70b59eef8 100644
              path = fileName;
  
 diff --git a/libmscore/image.cpp b/libmscore/image.cpp
-index 0afaa52921..2c83f68a75 100644
+index 0afaa52..2c83f68 100644
 --- a/libmscore/image.cpp
 +++ b/libmscore/image.cpp
 @@ -303,6 +303,8 @@ void Image::read(XmlReader& e)
@@ -42,7 +42,7 @@ index 0afaa52921..2c83f68a75 100644
        QString path(ss);
        // if file path is relative, prepend score path
 diff --git a/libmscore/score.cpp b/libmscore/score.cpp
-index e74cdc6e7d..5782241d67 100644
+index e74cdc6..5782241 100644
 --- a/libmscore/score.cpp
 +++ b/libmscore/score.cpp
 @@ -339,7 +339,10 @@ Score::~Score()
@@ -58,7 +58,7 @@ index e74cdc6e7d..5782241d67 100644
  
        imageStore.clearUnused();
 diff --git a/libmscore/scorefile.cpp b/libmscore/scorefile.cpp
-index 230fa440e5..19ea4f0e6d 100644
+index 230fa44..19ea4f0 100644
 --- a/libmscore/scorefile.cpp
 +++ b/libmscore/scorefile.cpp
 @@ -695,8 +695,11 @@ bool Score::saveFile(QFileInfo& info)
@@ -134,7 +134,7 @@ index 230fa440e5..19ea4f0e6d 100644
        QString cs  = info.suffix();
  
 diff --git a/libmscore/stafftype.cpp b/libmscore/stafftype.cpp
-index 4f7df9bcfc..3f7214b5c3 100644
+index 4f7df9b..3f7214b 100644
 --- a/libmscore/stafftype.cpp
 +++ b/libmscore/stafftype.cpp
 @@ -1194,6 +1194,8 @@ bool StaffType::readConfigFile(const QString& fileName)
@@ -147,7 +147,7 @@ index 4f7df9bcfc..3f7214b5c3 100644
              path = fileName;
  
 diff --git a/libmscore/xmlreader.cpp b/libmscore/xmlreader.cpp
-index 1c5665f6dc..2fb9c08699 100644
+index 1c5665f..2fb9c08 100644
 --- a/libmscore/xmlreader.cpp
 +++ b/libmscore/xmlreader.cpp
 @@ -351,6 +351,10 @@ void XmlReader::checkTuplets()
@@ -162,7 +162,7 @@ index 1c5665f6dc..2fb9c08699 100644
        for (const QXmlStreamAttribute& a : attributes())
              *s += QString(" %1=\"%2\"").arg(a.name().toString(), a.value().toString());
 diff --git a/thirdparty/qzip/qzip.cpp b/thirdparty/qzip/qzip.cpp
-index 41d972f84b..ef8631c0bd 100644
+index 41d972f..ef8631c 100644
 --- a/thirdparty/qzip/qzip.cpp
 +++ b/thirdparty/qzip/qzip.cpp
 @@ -121,6 +121,65 @@ static void writeMSDosDate(uchar *dest, const QDateTime& dt)

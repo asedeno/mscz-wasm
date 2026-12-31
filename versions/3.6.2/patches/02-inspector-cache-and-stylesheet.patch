@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 diff --git a/mscore/inspector/inspector.cpp b/mscore/inspector/inspector.cpp
-index c9e387038e..66fb5e3dbd 100644
+index c9e3870..66fb5e3 100644
 --- a/mscore/inspector/inspector.cpp
 +++ b/mscore/inspector/inspector.cpp
 @@ -121,6 +121,9 @@ Inspector::Inspector(QWidget* parent)
@@ -184,7 +184,7 @@ index c9e387038e..66fb5e3dbd 100644
        if (ie)
              ie->setElement();
 diff --git a/mscore/inspector/inspector.h b/mscore/inspector/inspector.h
-index d5e50a396b..5d4ac0693b 100644
+index d5e50a3..5d4ac06 100644
 --- a/mscore/inspector/inspector.h
 +++ b/mscore/inspector/inspector.h
 @@ -392,6 +392,12 @@ class Inspector : public QDockWidget {
@@ -201,7 +201,7 @@ index d5e50a396b..5d4ac0693b 100644
     public slots:
        void update();
 diff --git a/mscore/inspector/inspectorBase.cpp b/mscore/inspector/inspectorBase.cpp
-index 7254649360..d6fa0480b6 100644
+index 7254649..d6fa048 100644
 --- a/mscore/inspector/inspectorBase.cpp
 +++ b/mscore/inspector/inspectorBase.cpp
 @@ -337,6 +337,11 @@ void InspectorBase::checkDifferentValues(const InspectorItem& ii)
@@ -246,7 +246,7 @@ index 7254649360..d6fa0480b6 100644
                    }
              }
 diff --git a/mscore/inspector/inspectorNote.cpp b/mscore/inspector/inspectorNote.cpp
-index d7ced7840b..95c283f2e1 100644
+index d7ced78..95c283f 100644
 --- a/mscore/inspector/inspectorNote.cpp
 +++ b/mscore/inspector/inspectorNote.cpp
 @@ -151,8 +151,10 @@ void InspectorNote::setElement()

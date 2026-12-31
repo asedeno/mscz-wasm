@@ -1,4 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
 diff --git a/mscore/events.cpp b/mscore/events.cpp
+index c94af83..274c7d6 100644
 --- a/mscore/events.cpp
 +++ b/mscore/events.cpp
 @@ -151,7 +151,18 @@ void ScoreView::wheelEvent(QWheelEvent* event)
@@ -20,3 +22,19 @@ diff --git a/mscore/events.cpp b/mscore/events.cpp
              }
        else if (!stepsScrolled.isNull()) {
              dx = static_cast<qreal>(stepsScrolled.x()) * qMax(2, width() / 10) / 120;
+diff --git a/mscore/scoreview.cpp b/mscore/scoreview.cpp
+index 4f31957..3120989 100644
+--- a/mscore/scoreview.cpp
++++ b/mscore/scoreview.cpp
+@@ -1101,8 +1101,10 @@ void ScoreView::paintEvent(QPaintEvent* ev)
+       if (!_score)
+             return;
+       QPainter vp(this);
+-      vp.setRenderHint(QPainter::Antialiasing, preferences.getBool(PREF_UI_CANVAS_MISC_ANTIALIASEDDRAWING));
++      const bool aa = preferences.getBool(PREF_UI_CANVAS_MISC_ANTIALIASEDDRAWING);
++      vp.setRenderHint(QPainter::Antialiasing, aa);
+       vp.setRenderHint(QPainter::TextAntialiasing, true);
++      vp.setRenderHint(QPainter::SmoothPixmapTransform, aa);
+ 
+       paint(ev->rect(), vp);
+ 

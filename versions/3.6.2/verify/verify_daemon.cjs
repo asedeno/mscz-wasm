@@ -16,8 +16,8 @@
 //    5. Adversarial edge cases:
 //       - Duplicate part names (`Violin`, `Violin_2`) disambiguation without overwrite
 //       - >100-byte UTF-8 CJK part names via POSIX.1-2001 PAX ('x') extended headers
-//       - Colored element + `transparent=1&grayscale=1` -> 2-channel 8-bit
-//         `PNG_COLOR_TYPE_GRAY_ALPHA` (`color_type = 4`)
+//       - Colored element + `transparent=1&grayscale=1` -> Qt lossless
+//         grayscale RGBA fallback (`color_type = 6`)
 //       - Oversized page dimensions (>64 MP) cleanly rejected without corrupting Wasm
 //         address `0x0` or poisoning the worker
 //    6. 25-job sequential warm-worker RSS profile proving flat C++ memory (no
@@ -462,7 +462,7 @@ conn.close()
     assert.strictEqual(corruptHttp.status, 422, `Expected 422 for corrupt .mscz, got ${corruptHttp.status}`);
     console.log(`  Corrupt .mscz cleanly isolated -> HTTP ${corruptHttp.status}`);
 
-    console.log('\n=== 5. Adversarial Edge Cases (Duplicate Parts, PAX UTF-8 >100B, Gray+Alpha color_type=4, >64MP Guard) ===');
+    console.log('\n=== 5. Adversarial Edge Cases (Duplicate Parts, PAX UTF-8 >100B, Colored Transparent Grayscale, >64MP Guard) ===');
     const mscxEntry = baseZipEntries.find((e) => e.name.endsWith('.mscx'));
     assert(mscxEntry, 'Expected .mscx inside sample .mscz');
     const origMscx = mscxEntry.data.toString('utf8');
@@ -505,7 +505,7 @@ conn.close()
       `Expected >110-byte UTF-8 CJK PDF name via PAX header, got: ${dupPdfNames.join(', ')}`
     );
 
-    // 5c: Colored element + transparent=1 + grayscale=1 -> 2-channel 8-bit PNG_COLOR_TYPE_GRAY_ALPHA (color_type = 4)
+    // 5c: Colored element + transparent=1 + grayscale=1 -> Qt lossless grayscale RGBA (color_type = 6)
     const coloredMscx = origMscx.replace(
       /<Note>/g,
       '<Note><color r="220" g="40" b="30" a="255"/>'
@@ -521,17 +521,13 @@ conn.close()
       },
       coloredZip
     );
-    assert.strictEqual(grayAlphaRes.status, 200, `Gray+Alpha render failed: ${grayAlphaRes.body}`);
+    assert.strictEqual(grayAlphaRes.status, 200, `Transparent grayscale colored render failed: ${grayAlphaRes.body}`);
     const grayAlphaFiles = parseTarViaPython(grayAlphaRes.body);
     const colorTypes = [...new Set(grayAlphaFiles.map((f) => f.color_type))].sort();
     console.log(`  Transparent + Grayscale colored score PNG color_types: ${colorTypes.join(', ')}`);
     assert(
-      grayAlphaFiles.some((f) => f.color_type === 4 && f.bit_depth === 8),
-      `Expected >=1 part with colored note to emit 8-bit Gray+Alpha (color_type=4), got ${JSON.stringify(grayAlphaFiles)}`
-    );
-    assert(
-      !grayAlphaFiles.some((f) => f.color_type === 6 || f.color_type === 2),
-      'Transparent grayscale export must NEVER fall back to 4-channel RGBA (color_type=6) or RGB (color_type=2)'
+      grayAlphaFiles.some((f) => f.color_type === 6 && f.bit_depth === 8),
+      `Expected >=1 part with colored note to emit 8-bit grayscale RGBA (color_type=6), got ${JSON.stringify(grayAlphaFiles)}`
     );
 
     // 5d: Oversized page dimensions (>64 MP) guard

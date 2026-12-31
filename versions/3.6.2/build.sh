@@ -9,6 +9,7 @@ OBJ_DIR="${OBJ_DIR:-${BUILD_DIR}/ms3-obj}"
 QPA_OBJ_DIR="${QPA_OBJ_DIR:-${BUILD_DIR}/qpa-obj}"
 OUT_DIR="${OUT_DIR:-${BUILD_DIR}/out}"
 PATCH_DIR="${PATCH_DIR:-${SCRIPT_DIR}/patches}"
+WASM_SRC_DIR="${WASM_SRC_DIR:-${SCRIPT_DIR}/wasm-src}"
 QPA_SRC_DIR="${QPA_SRC_DIR:-${SCRIPT_DIR}/qcanvas2d}"
 WEB_DIR="${WEB_DIR:-${SCRIPT_DIR}/web}"
 CLI_DIR="${CLI_DIR:-${SCRIPT_DIR}/cli}"
@@ -101,7 +102,7 @@ fi
 
 cd "${OBJ_DIR}"
 
-CONFIG_SIGNATURE="QT_WASM_PREFIX=${QT_WASM_PREFIX};EM_CACHE=${EM_CACHE};QCANVAS2D_LIB=${QCANVAS2D_LIB};SCRIPT_SHA=$(sha256sum "${BASH_SOURCE[0]}" | awk '{print $1}')"
+CONFIG_SIGNATURE="QT_WASM_PREFIX=${QT_WASM_PREFIX};EM_CACHE=${EM_CACHE};QCANVAS2D_LIB=${QCANVAS2D_LIB};WASM_SRC_DIR=${WASM_SRC_DIR};SCRIPT_SHA=$(sha256sum "${BASH_SOURCE[0]}" | awk '{print $1}')"
 CONFIG_STAMP="${OBJ_DIR}/.cmake_config.stamp"
 
 if [ ! -f "${OBJ_DIR}/build.ninja" ] || [ ! -f "${CONFIG_STAMP}" ] || [ "$(cat "${CONFIG_STAMP}")" != "${CONFIG_SIGNATURE}" ]; then
@@ -115,6 +116,7 @@ if [ ! -f "${OBJ_DIR}/build.ninja" ] || [ ! -f "${CONFIG_STAMP}" ] || [ "$(cat "
         -DCMAKE_INSTALL_PREFIX=/usr \
         -DQT_WASM_PREFIX="${QT_WASM_PREFIX}" \
         -DQCANVAS2D_LIBRARY="${QCANVAS2D_LIB}" \
+        -DWASM_SRC_DIR="${WASM_SRC_DIR}" \
         -DCMAKE_PREFIX_PATH="${QT_WASM_PREFIX}" \
         -DCMAKE_FIND_ROOT_PATH="${QT_WASM_PREFIX};${EM_CACHE}/sysroot" \
         -DCMAKE_C_COMPILER_LAUNCHER=ccache \
